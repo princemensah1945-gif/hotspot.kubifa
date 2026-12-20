@@ -1,0 +1,84 @@
+/**
+ * Public session API (`/api/v1/public/session`).
+ *
+ * The hotspot customer lands here after login; the MAC comes from the router's
+ * redirect. No admin cookies are involved, so a 401 must never trigger the
+ * refresh / redirect dance.
+ */
+
+import { ApiError, apiFetch } from '@/core/api/client'
+
+export type CustomerSessionStatus = 'ACTIVE' | 'EXPIRED' | 'NOT_FOUND'
+
+export interface CustomerSession {
+  status: CustomerSessionStatus
+  branch_id: number | null
+  voucher_code: string | null
+  /** "2 hours" / "3 days" - the plan snapshot stored on the voucher. */
+  billing: string | null
+  max_devices: number | null
+  started_at: string | null
+  expires_at: string | null
+  used_seconds: number
+  remaining_seconds: number | null
+  allowance_seconds: number | null
+  bytes_in: number
+  bytes_out: number
+  client_ip: string | null
+}
+
+export interface LogoutResponse {
+  kicked: boolean
+}
+
+export const publicSessionService = {
+  get(macAddress: string, signal?: AbortSignal): Promise<CustomerSession> {
+    const query = new URLSearchParams({ mac_address: macAddress })
+    return apiFetch<CustomerSession>(`/public/session?${query.toString()}`, {
+      signal,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  /** Removes the live session from the router's active table. */
+  logout(macAddress: string): Promise<LogoutResponse> {
+    return apiFetch<LogoutResponse>('/public/session/logout', {
+      method: 'POST',
+      body: { mac_address: macAddress },
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+}
+
+export function sessionErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message
+  return 'Could not load your session. Please try again.'
+}
+
+/** `4149` -> `"1h 9m"`. */
+export function formatSeconds(total: number): string {
+  const seconds = Math.max(0, Math.floor(total))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`
+  if (hours > 0) return `${hours}h`
+  if (minutes > 0) return `${minutes}m`
+  return `${seconds}s`
+}
+
+/** `13002342` -> `"12.4 MB"`. */
+export function formatBytes(bytes: number): string {
+  if (!bytes) return '0 MB'
+
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(unit > 1 && value < 10 ? 1 : 0)} ${units[unit]}`
+}

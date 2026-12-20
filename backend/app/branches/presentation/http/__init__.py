@@ -1,0 +1,1 @@
+"""Branches HTTP adapters."""

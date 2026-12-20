@@ -1,0 +1,37 @@
+/*
+ * Global theme entry point.
+ *
+ * Imported once from `src/main.tsx`. The `:root` block below is the ONLY
+ * place colors are declared - Tailwind's custom color utilities were removed,
+ * and components use these custom properties directly, e.g.
+ * `bg-[var(--bg-main)]` or `text-[var(--main-dark)]`.
+ *
+ * Light theme only.
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-main: #ffffff;
+  --bg-soft: #f4f6f9;
+  --text: #e6edf7;
+  --muted: #64748b;
+  --main-dark: #16233b;
+  --accent: #10b981;
+  --danger: #f87171;
+  --pending: #fbbf24;
+  --success: #22d3a6;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    @apply min-h-screen font-sans antialiased;
+    background-color: var(--bg-main);
+  }
+}

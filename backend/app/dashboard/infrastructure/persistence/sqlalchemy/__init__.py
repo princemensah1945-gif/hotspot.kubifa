@@ -1,0 +1,1 @@
+"""SQLAlchemy dashboard aggregations."""

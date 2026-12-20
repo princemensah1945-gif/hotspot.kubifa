@@ -1,0 +1,58 @@
+"""SQLAlchemy mapping for the canonical `branches` table."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.shared.persistence.base import Base
+
+
+class BranchModel(Base):
+    __tablename__ = "branches"
+    __table_args__ = (
+        Index("ix_branches_is_active", "is_active"),
+        UniqueConstraint("name", name="uq_branches_name"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    location: Mapped[str] = mapped_column(String(128), nullable=False)
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="UTC", server_default=text("'UTC'")
+    )
+    # MikroTik/NAS address used by the RADIUS client definition.
+    # NULL until a device reports it.
+    device_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    # Client limit reported by the device; NULL means not known yet.
+    max_clients: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # ACTIVE / INACTIVE / UNKNOWN - derived from device connectivity.
+    device_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'")
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging helper
+        return f"<BranchModel id={self.id} name={self.name!r}>"

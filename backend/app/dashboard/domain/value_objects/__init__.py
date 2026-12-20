@@ -1,0 +1,1 @@
+"""Dashboard value objects."""

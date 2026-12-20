@@ -1,0 +1,40 @@
+"""Read-only table definitions for the voucher/plan projection.
+
+The owning contexts (`vouchers`, `plans`) already map these tables on the shared
+`Base`. Registering them a second time would raise, so this module uses a
+private `MetaData` and only the columns the session projection needs.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    MetaData,
+    String,
+    Table,
+)
+
+metadata = MetaData()
+
+vouchers = Table(
+    "vouchers",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("plan_id", BigInteger, nullable=False),
+    Column("code", String(32), nullable=False),
+    Column("hidden_username", String(8), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("mac_address", String(17), nullable=True),
+    Column("used_at", DateTime, nullable=True),
+    Column("expires_at", DateTime, nullable=True),
+    Column("created_at", DateTime, nullable=True),
+)
+
+plans = Table(
+    "plans",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("name", String(128), nullable=False),
+)

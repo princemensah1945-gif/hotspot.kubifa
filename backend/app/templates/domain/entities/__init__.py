@@ -1,0 +1,11 @@
+"""Entities of the templates context."""
+
+from __future__ import annotations
+
+from app.templates.domain.entities.template import (
+    PORTAL_PLACEHOLDER,
+    Template,
+    validate_filename,
+)
+
+__all__ = ["PORTAL_PLACEHOLDER", "Template", "validate_filename"]

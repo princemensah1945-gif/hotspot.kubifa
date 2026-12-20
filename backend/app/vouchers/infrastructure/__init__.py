@@ -1,0 +1,1 @@
+"""Vouchers infrastructure layer."""

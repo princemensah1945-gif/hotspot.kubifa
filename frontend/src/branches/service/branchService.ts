@@ -1,0 +1,93 @@
+/**
+ * Branches API (`/api/v1/branches`).
+ *
+ * Every call uses the shared cookie-based `apiFetch`, so the admin session is
+ * handled by the backend and never touches JavaScript.
+ */
+
+import { ApiError, apiFetch } from '@/core/api/client'
+
+export type BranchDeviceStatus = 'ACTIVE' | 'INACTIVE' | 'UNREACHABLE' | 'UNKNOWN'
+
+export interface Branch {
+  id: number
+  name: string
+  location: string
+  timezone: string
+  device_ip: string | null
+  max_clients: number | null
+  device_status: BranchDeviceStatus
+  is_active: boolean
+  created_at: string | null
+  updated_at: string | null
+  /** Devices currently connected on the branch router (same count as the
+   * dashboard Capacity card; 0 while the session snapshot is unavailable). */
+  active_sessions?: number
+}
+
+export interface BranchSummary {
+  total: number
+  active: number
+  inactive: number
+}
+
+export interface BranchListResponse {
+  items: Branch[]
+  total: number
+  page: number
+  page_size: number
+  summary: BranchSummary
+}
+
+export interface BranchListParams {
+  page?: number
+  pageSize?: number
+  activeOnly?: boolean
+  search?: string
+}
+
+export interface BranchInput {
+  name: string
+  location: string
+  timezone?: string
+  is_active?: boolean
+}
+
+function toQuery(params: BranchListParams): string {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.pageSize !== undefined) query.set('page_size', String(params.pageSize))
+  if (params.activeOnly !== undefined) query.set('active_only', String(params.activeOnly))
+  if (params.search) query.set('search', params.search)
+
+  const value = query.toString()
+  return value ? `?${value}` : ''
+}
+
+export const branchService = {
+  list(params: BranchListParams = {}, signal?: AbortSignal): Promise<BranchListResponse> {
+    return apiFetch<BranchListResponse>(`/branches${toQuery(params)}`, { signal })
+  },
+
+  get(id: number): Promise<Branch> {
+    return apiFetch<Branch>(`/branches/${id}`)
+  },
+
+  create(input: BranchInput): Promise<Branch> {
+    return apiFetch<Branch>('/branches', { method: 'POST', body: input })
+  },
+
+  update(id: number, input: Partial<BranchInput>): Promise<Branch> {
+    return apiFetch<Branch>(`/branches/${id}`, { method: 'PUT', body: input })
+  },
+
+  remove(id: number): Promise<null> {
+    return apiFetch<null>(`/branches/${id}`, { method: 'DELETE' })
+  },
+}
+
+/** Human-friendly error text for banners and modal alerts. */
+export function branchErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message
+  return 'Something went wrong. Please try again.'
+}

@@ -1,0 +1,29 @@
+# Runtime dependencies - pinned. Bump deliberately, never `pip install -U`.
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+gunicorn==23.0.0
+SQLAlchemy==2.0.36
+alembic==1.14.0
+PyMySQL==1.1.1
+# Required by PyMySQL to authenticate against MySQL 8 caching_sha2_password.
+cryptography==43.0.3
+# celery[redis] pins redis>=4.5.2,!=4.5.5,<6.0.0, which can never resolve next
+# to kombu's runtime requirement of redis>=6.1.0. Celery itself does not need
+# redis-py, so install celery WITHOUT the extra and pin redis explicitly.
+redis==6.1.0
+celery==5.4.0
+# kombu's redis transport imports `packaging` without declaring it.
+packaging==24.2
+pydantic==2.10.3
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+# Admin authentication: JWT signing/verification and Argon2id hashing.
+PyJWT==2.10.1
+argon2-cffi==23.1.0
+# RFC 5176 Disconnect-Request (CoA) packets for one-device enforcement.
+pyrad>=2.4,<3
+# Device Management: RouterOS binary API (8728/8729) and REST API (80/443).
+librouteros==3.4.1
+httpx==0.28.1
+# Hotspot template transfer: FTP is stdlib (ftplib); SFTP needs paramiko.
+paramiko==3.5.0

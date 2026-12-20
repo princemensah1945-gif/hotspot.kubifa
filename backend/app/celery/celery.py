@@ -1,0 +1,100 @@
+"""Celery application wired to Redis.
+
+Lives at app/celery/celery.py. The Celery instance is called `celery`, so every
+entry point can use the short form:
+
+    celery -A app.celery.celery:celery worker
+    celery -A app.celery.celery:celery beat
+    celery -A app.celery.celery:celery inspect ping
+
+Only one task exists - `dioresaconnect.ping` - so acceptance criterion (d)
+("dispatch a task and retrieve its result") can be verified without any
+business logic.
+
+Adding a queue: add it to the routing below, then start a worker with
+`--queues=<name>` (see docker-compose.yml -> celery-worker).
+"""
+
+from __future__ import annotations
+
+from celery import Celery
+from celery.schedules import crontab
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+celery = Celery(
+    "dioresaconnect",
+    broker=settings.celery_broker_url,
+    backend=settings.celery_result_backend,
+)
+
+celery.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+    task_track_started=True,
+    task_acks_late=True,
+    worker_prefetch_multiplier=1,
+    result_expires=3600,
+    broker_connection_retry_on_startup=True,
+    task_default_queue="default",
+    # Logical queues the platform will need. Workers subscribe to all of them.
+    task_routes={
+        "reports.*": {"queue": "reports"},
+        "vouchers.*": {"queue": "vouchers"},
+        "finance.*": {"queue": "default"},
+        "alerts.*": {"queue": "alerts"},
+        "vpn.*": {"queue": "alerts"},
+        "health.*": {"queue": "default"},
+    },
+    # Task modules registered on worker start.
+    imports=(
+        "app.alerts.infrastructure.background_tasks.alert_retention_task",
+        "app.alerts.infrastructure.background_tasks.device_ping_task",
+        "app.alerts.infrastructure.background_tasks.html_match_task",
+        "app.finance.infrastructure.tasks",
+        "app.radius.infrastructure.tasks",
+        "app.vpn.infrastructure.tasks",
+    ),
+    # Orphaned PENDING payments are reconciled every five minutes; RADIUS
+    # Status-Server health is re-probed on the configured interval; alerts
+    # ping every router every minute and compare HTML every 15 minutes.
+    beat_schedule={
+        "reconcile-pending-payments": {
+            "task": "finance.reconcile_pending_transactions",
+            "schedule": 300.0,
+        },
+        "check-radius-health": {
+            "task": "radius.check_health",
+            "schedule": float(settings.radius_status_interval_seconds),
+        },
+        "ping-devices": {
+            "task": "alerts.device_ping",
+            "schedule": float(settings.alert_ping_interval_seconds),
+        },
+        "check-html-match": {
+            "task": "alerts.html_match",
+            "schedule": float(settings.alert_html_interval_seconds),
+        },
+        "check-vpn-health": {
+            "task": "vpn.check_health",
+            "schedule": float(settings.vpn_health_interval_seconds),
+        },
+        # Trim the Incident Log once a day (03:15 UTC) using
+        # ALERT_LOG_RETENTION_DAYS; closed rows older than the window go.
+        "purge-incident-log": {
+            "task": "alerts.purge_incident_log",
+            "schedule": crontab(hour=3, minute=15),
+        },
+    },
+)
+
+
+@celery.task(name="dioresaconnect.ping", bind=True)
+def ping(self, message: str = "pong") -> dict[str, str]:  # noqa: ANN001
+    """Self-test task: returns the message and the worker hostname."""
+    return {"message": message, "worker": self.request.hostname or "unknown"}

@@ -1,0 +1,138 @@
+"""FastAPI application entrypoint.
+
+Composition root: builds the app, enables credentialed CORS for the Vite dev
+server, mounts the admin auth bounded context under `settings.api_v1_prefix`
+(env `API_V1_PREFIX`, default `/api/v1`) and translates `AppError` into stable
+JSON envelopes. `/health` stays at the root so compose healthchecks and the
+reverse proxy keep working unchanged.
+
+Swap point (FastAPI -> Flask): keep `app/core/*` untouched; re-implement the
+router in `app/admin/route.py` and reuse `service.py` as-is.
+"""
+
+from __future__ import annotations
+
+import time
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.admin.route import router as admin_auth_router
+from app.admin.seed import ensure_admin_seeded
+from app.alerts.presentation.http.alert_router import router as alert_router
+from app.branches.presentation.http.branch_router import router as branch_router
+from app.branches.presentation.http.public_branch_router import (
+    router as public_branch_router,
+)
+from app.core.checks import run_all_checks
+from app.core.config import get_settings
+from app.core.db import dispose_engine
+from app.dashboard.presentation.http.dashboard_router import router as dashboard_router
+from app.devices.presentation.http.device_files_router import router as device_files_router
+from app.devices.presentation.http.device_router import router as device_router
+from app.finance.presentation.http.finance_router import router as finance_router
+from app.plans.presentation.http.plan_router import router as plan_router
+from app.plans.presentation.http.public_plan_router import router as public_plan_router
+from app.radius.infrastructure.seed import ensure_radius_seeded
+from app.radius.presentation.http.radius_router import router as radius_router
+from app.sessions.presentation.http.public_session_router import (
+    router as public_session_router,
+)
+from app.sessions.presentation.http.session_router import router as session_router
+from app.shared.exceptions import AppError
+from app.templates.infrastructure.seed import ensure_templates_seeded
+from app.templates.presentation.http.template_router import router as template_router
+from app.vouchers.presentation.http.public_voucher_router import (
+    router as public_voucher_router,
+)
+from app.vouchers.presentation.http.voucher_router import router as voucher_router
+from app.vpn.presentation.http.vpn_router import router as vpn_router
+
+_PROCESS_STARTED_AT = time.time()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Seed the configured admin plus the default templates/RADIUS config."""
+    ensure_admin_seeded()
+    ensure_templates_seeded()
+    ensure_radius_seeded()
+    yield
+    dispose_engine()
+
+
+settings = get_settings()
+
+app = FastAPI(
+    title="Kojo's Hotspot API",
+    version=__version__,
+    description="Kojo's Hotspot admin API (authenticated staff only).",
+    docs_url="/docs" if not settings.is_production else None,
+    redoc_url=None,
+    lifespan=lifespan,
+)
+
+# The browser must send cookies, so credentials are allowed. Retry-After is
+# exposed so the login button can display the exact lockout countdown.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After", "Content-Disposition"],
+)
+
+app.include_router(admin_auth_router, prefix=settings.api_v1_prefix)
+app.include_router(alert_router, prefix=settings.api_v1_prefix)
+app.include_router(dashboard_router, prefix=settings.api_v1_prefix)
+app.include_router(branch_router, prefix=settings.api_v1_prefix)
+app.include_router(public_branch_router, prefix=settings.api_v1_prefix)
+app.include_router(plan_router, prefix=settings.api_v1_prefix)
+app.include_router(public_plan_router, prefix=settings.api_v1_prefix)
+app.include_router(voucher_router, prefix=settings.api_v1_prefix)
+app.include_router(public_voucher_router, prefix=settings.api_v1_prefix)
+app.include_router(finance_router, prefix=settings.api_v1_prefix)
+app.include_router(template_router, prefix=settings.api_v1_prefix)
+app.include_router(radius_router, prefix=settings.api_v1_prefix)
+app.include_router(device_router, prefix=settings.api_v1_prefix)
+app.include_router(device_files_router, prefix=settings.api_v1_prefix)
+app.include_router(session_router, prefix=settings.api_v1_prefix)
+app.include_router(public_session_router, prefix=settings.api_v1_prefix)
+app.include_router(vpn_router, prefix=settings.api_v1_prefix)
+
+
+@app.exception_handler(AppError)
+async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
+    """Map every expected domain/application failure onto one JSON shape."""
+    return JSONResponse(
+        exc.to_payload(),
+        status_code=exc.http_status,
+        headers=exc.headers or None,
+    )
+
+
+@app.get("/health", tags=["ops"], summary="Liveness + dependency health")
+def health() -> JSONResponse:
+    """Report DB, Redis and Celery-broker status.
+
+    Returns 200 when every dependency answers, 503 when any of them does not,
+    so orchestrators and `docker compose` healthchecks can rely on the status
+    code alone.
+    """
+    checks = run_all_checks()
+    healthy = all(check["ok"] for check in checks.values())
+
+    payload = {
+        "status": "ok" if healthy else "degraded",
+        "service": settings.app_name,
+        "version": __version__,
+        "environment": settings.environment,
+        "uptime_seconds": round(time.time() - _PROCESS_STARTED_AT, 3),
+        "checks": checks,
+    }
+    return JSONResponse(payload, status_code=200 if healthy else 503)

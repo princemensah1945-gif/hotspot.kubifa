@@ -1,0 +1,1 @@
+"""Vouchers HTTP adapters."""

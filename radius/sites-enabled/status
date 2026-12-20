@@ -1,0 +1,37 @@
+##############################################################################
+# Kojo's Hotspot - FreeRADIUS status virtual server
+#
+# Repo path   : radius/sites-enabled/status
+# Mounted at  : /etc/freeradius/sites-enabled/status
+#
+# Purpose: answer Status-Server probes used by the container healthcheck
+#          (`radclient ... status`). Bound to 127.0.0.1 ONLY and to a port that
+#          is not the AAA port, so it can never be reached from another host.
+#
+# The admin secret is taken from RADIUS_SHARED_SECRET at parse time - nothing
+# secret is committed here.
+##############################################################################
+
+server status {
+	listen {
+		# Only Status-Server packets are accepted on this socket.
+		type = status
+		ipaddr = 127.0.0.1
+		port = 18121
+	}
+
+	client admin {
+		ipaddr = 127.0.0.1
+		# FreeRADIUS 3 config syntax: $ENV{VAR} (NOT ${env:VAR}).
+		secret = "$ENV{RADIUS_SHARED_SECRET}"
+	}
+
+	authorize {
+		ok
+
+		# Respond to Status-Server requests.
+		Autz-Type Status-Server {
+			ok
+		}
+	}
+}

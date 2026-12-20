@@ -1,0 +1,666 @@
+"""MikroTik secondary adapter (hexagonal port + two implementations).
+
+`MikroTikPort` is the port the health gate talks to. Two adapters implement it:
+
+  * `MikroTikBinaryAdapter` - RouterOS binary API on 8728/8729 via librouteros.
+  * `MikroTikRestAdapter`   - RouterOS 7 REST API on 80/443 via httpx.
+
+`MikroTikAdapterFactory` picks one from `device.protocol`, so the use cases never
+branch on transport. Every third-party exception is translated into the domain
+errors (`DeviceConnectError`, `DeviceAuthenticationError`, `DeviceApiError`)
+before it leaves this module.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
+from urllib.parse import quote
+
+from app.devices.domain.entities.device import Device
+from app.devices.domain.exceptions import (
+    DeviceApiError,
+    DeviceAuthenticationError,
+    DeviceConnectError,
+)
+from app.core.config import Settings, get_settings
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import httpx
+
+try:  # pragma: no cover - exercised through the adapters themselves
+    import httpx as _httpx
+except ModuleNotFoundError:  # pragma: no cover - image without the dependency
+    _httpx = None  # type: ignore[assignment]
+
+try:  # pragma: no cover
+    from librouteros import connect as _librouteros_connect
+    from librouteros.exceptions import FatalError as _RouterOsFatal
+    from librouteros.exceptions import TrapError as _RouterOsTrap
+except ModuleNotFoundError:  # pragma: no cover
+
+    class _RouterOsFatal(Exception):  # type: ignore[no-redef]
+        """Placeholder so the module imports without librouteros installed."""
+
+    class _RouterOsTrap(Exception):  # type: ignore[no-redef]
+        """Placeholder so the module imports without librouteros installed."""
+
+    _librouteros_connect = None  # type: ignore[assignment]
+
+
+_TLS_PORTS = frozenset({443, 8443})
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+@runtime_checkable
+class MikroTikPort(Protocol):
+    """Everything the health gate and the session query need from a router."""
+
+    def open(self) -> None:
+        """Connect and authenticate; raises a `DeviceError` on failure."""
+        ...
+
+    def close(self) -> None: ...
+
+    def identity(self) -> dict[str, Any]:
+        """`/system/resource` - version, board name, CPU load."""
+        ...
+
+    def list_services(self) -> list[dict[str, Any]]:
+        """`/ip/service` - which management services are enabled."""
+        ...
+
+    def list_ip_addresses(self) -> list[dict[str, Any]]:
+        """`/ip/address` - the router's own local addresses."""
+        ...
+
+    def list_hotspots(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot` - hotspot servers and their advertised subnets."""
+        ...
+
+    def list_interfaces(self) -> list[dict[str, Any]]:
+        """`/interface` - physical and virtual interfaces with counters."""
+        ...
+
+    def license_level(self) -> int | None:
+        """`/system/license` - RouterOS licence level (1-6)."""
+        ...
+
+    def system_clock(self) -> dict[str, Any]:
+        """`/system/clock` - current date, time and time zone."""
+        ...
+
+    def list_ip_pools(self) -> list[dict[str, Any]]:
+        """`/ip/pool` - address pools."""
+        ...
+
+    def list_dhcp_leases(self) -> list[dict[str, Any]]:
+        """`/ip/dhcp-server/lease` - DHCP leases."""
+        ...
+
+    def list_walled_garden(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/walled-garden` - allowed/blocked destinations."""
+        ...
+
+    def add_walled_garden_rule(self, params: dict[str, str]) -> dict[str, Any]:
+        """Create a walled-garden entry; returns the row RouterOS created."""
+        ...
+
+    def remove_walled_garden_rule(self, rule_id: str) -> None:
+        """Delete a walled-garden entry by its RouterOS `.id`."""
+        ...
+
+    def list_wireless(self) -> list[dict[str, Any]]:
+        """Wireless interfaces (`/interface/wifi`, v6 fallback `/interface/wireless`)."""
+        ...
+
+    def set_interface_disabled(self, interface_id: str, disabled: bool) -> None:
+        """`/interface/set disabled=...` - the enable/disable toggle."""
+        ...
+
+    def list_files(self) -> list[dict[str, Any]]:
+        """`/file` - the router's file system (used for backups)."""
+        ...
+
+    def create_backup(self, name: str) -> None:
+        """`/system/backup/save` - writes `<name>.backup` to the flash root."""
+        ...
+
+    def remove_file(self, file_id: str) -> None:
+        """`/file/remove` by RouterOS `.id`."""
+        ...
+
+    def list_logs(self) -> list[dict[str, Any]]:
+        """`/log` - the router's log buffer (newest entries last)."""
+        ...
+
+    def list_active_sessions(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/active` - live hotspot sessions."""
+        ...
+
+    def list_ip_bindings(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/ip-binding` - bypassed/blocked/regular MAC entries."""
+        ...
+
+    def remove_active_session(self, active_id: str) -> None:
+        """`/ip/hotspot/active/remove` - disconnect a live session by `.id`."""
+        ...
+
+    def add_ip_binding(self, params: dict[str, str]) -> dict[str, Any]:
+        """Create an ip-binding entry; returns the row RouterOS created."""
+        ...
+
+    def set_ip_binding(self, binding_id: str, params: dict[str, str]) -> None:
+        """`/ip/hotspot/ip-binding/set` - update an existing binding."""
+        ...
+
+    def remove_ip_binding(self, binding_id: str) -> None:
+        """Delete an ip-binding entry by its RouterOS `.id`."""
+        ...
+
+    def ping(self, address: str, count: int) -> dict[str, Any]:
+        """`/ping` executed *by the router* (WAN reachability check)."""
+        ...
+
+
+AdapterFactory = Callable[[Device], MikroTikPort]
+
+
+# --------------------------------------------------------------------------- #
+# Binary API (librouteros)
+# --------------------------------------------------------------------------- #
+class MikroTikBinaryAdapter:
+    """RouterOS binary API (`protocol = binary`, default port 8728)."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        timeout: float = 8.0,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._username = username
+        self._password = password
+        self._timeout = timeout
+        self._api: Any = None
+
+    # --------------------------------------------------------------- lifecycle
+    def open(self) -> None:
+        if self._api is not None:
+            return
+        if _librouteros_connect is None:  # pragma: no cover
+            raise DeviceConnectError(
+                "librouteros is not installed in this image; rebuild the backend."
+            )
+        try:
+            self._api = _librouteros_connect(
+                username=self._username,
+                password=self._password,
+                host=self._host,
+                port=self._port,
+                timeout=self._timeout,
+            )
+        except _RouterOsTrap as exc:
+            raise DeviceAuthenticationError(str(exc) or None) from exc
+        except _RouterOsFatal as exc:
+            raise DeviceApiError(str(exc) or None) from exc
+        except OSError as exc:
+            raise DeviceConnectError(
+                f"Cannot open {self._host}:{self._port}: {exc}"
+            ) from exc
+
+    def close(self) -> None:
+        api, self._api = self._api, None
+        if api is None:
+            return
+        try:
+            api.close()
+        except Exception:  # noqa: BLE001 - closing must never raise
+            pass
+
+    # ------------------------------------------------------------------ reads
+    def identity(self) -> dict[str, Any]:
+        rows = self._read("system", "resource")
+        return rows[0] if rows else {}
+
+    def list_services(self) -> list[dict[str, Any]]:
+        return self._read("ip", "service")
+
+    def list_ip_addresses(self) -> list[dict[str, Any]]:
+        return self._read("ip", "address")
+
+    def list_hotspots(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot")
+
+    def list_interfaces(self) -> list[dict[str, Any]]:
+        return self._read("interface")
+
+    def license_level(self) -> int | None:
+        rows = self._read("system", "license")
+        return _as_int(rows[0].get("nlevel")) if rows else None
+
+    def system_clock(self) -> dict[str, Any]:
+        rows = self._read("system", "clock")
+        return rows[0] if rows else {}
+
+    def list_ip_pools(self) -> list[dict[str, Any]]:
+        return self._read("ip", "pool")
+
+    def list_dhcp_leases(self) -> list[dict[str, Any]]:
+        return self._read("ip", "dhcp-server", "lease")
+
+    def list_walled_garden(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "walled-garden")
+
+    def add_walled_garden_rule(self, params: dict[str, str]) -> dict[str, Any]:
+        rows = self._command("/ip/hotspot/walled-garden/add", params=params)
+        if not rows:
+            return {}
+        # `/add` only echoes `=ret=*1A`; expose it as `.id` so the caller can
+        # read the row back and delete it later.
+        created = dict(rows[0])
+        if ".id" not in created and "ret" in created:
+            created[".id"] = created.pop("ret")
+        return created
+
+    def remove_walled_garden_rule(self, rule_id: str) -> None:
+        self._command("/ip/hotspot/walled-garden/remove", params={".id": rule_id})
+
+    def list_wireless(self) -> list[dict[str, Any]]:
+        # v7 uses the `wifi` package; v6 (and v7 with the legacy package) uses
+        # `wireless`. A router without either menu returns an empty list.
+        for menu in (("interface", "wifi"), ("interface", "wireless")):
+            try:
+                return self._read(*menu)
+            except DeviceApiError:
+                continue
+        return []
+
+    def set_interface_disabled(self, interface_id: str, disabled: bool) -> None:
+        self._command(
+            "/interface/set",
+            params={".id": interface_id, "disabled": "true" if disabled else "false"},
+        )
+
+    def list_files(self) -> list[dict[str, Any]]:
+        return self._read("file")
+
+    def create_backup(self, name: str) -> None:
+        self._command("/system/backup/save", params={"name": name})
+
+    def remove_file(self, file_id: str) -> None:
+        self._command("/file/remove", params={".id": file_id})
+
+    def list_logs(self) -> list[dict[str, Any]]:
+        return self._read("log")
+
+    def list_active_sessions(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "active")
+
+    def list_ip_bindings(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "ip-binding")
+
+    def remove_active_session(self, active_id: str) -> None:
+        self._command("/ip/hotspot/active/remove", params={".id": active_id})
+
+    def add_ip_binding(self, params: dict[str, str]) -> dict[str, Any]:
+        rows = self._command("/ip/hotspot/ip-binding/add", params=params)
+        if not rows:
+            return {}
+        created = dict(rows[0])
+        if ".id" not in created and "ret" in created:
+            created[".id"] = created.pop("ret")
+        return created
+
+    def set_ip_binding(self, binding_id: str, params: dict[str, str]) -> None:
+        payload = {".id": binding_id}
+        payload.update(params)
+        self._command("/ip/hotspot/ip-binding/set", params=payload)
+
+    def remove_ip_binding(self, binding_id: str) -> None:
+        self._command("/ip/hotspot/ip-binding/remove", params={".id": binding_id})
+
+    def ping(self, address: str, count: int) -> dict[str, Any]:
+        rows = self._command("/ping", address=address, count=str(count))
+        summary: dict[str, Any] = {}
+        replies = 0
+        for row in rows:
+            if "received" in row or "sent" in row:
+                summary.update(row)
+            if row.get("time") or str(row.get("status", "")).lower() == "success":
+                replies += 1
+        summary.setdefault("sent", count)
+        summary.setdefault("received", replies)
+        summary.setdefault("status", "success" if replies else "timeout")
+        return summary
+
+    # ---------------------------------------------------------------- helpers
+    def _read(self, *path: str) -> list[dict[str, Any]]:
+        """Iterate a menu, e.g. `_read("ip", "address")`.
+
+        The RouterOS raw API has no implicit `print` (unlike the CLI), so reads
+        must go through `api.path(...)`, which librouteros maps to the menu.
+        """
+        if self._api is None:
+            raise DeviceConnectError("The API session is not open.")
+        try:
+            return [dict(row) for row in self._api.path(*path)]
+        except _RouterOsTrap as exc:
+            raise DeviceApiError(f"/{'/'.join(path)}: {exc}") from exc
+        except _RouterOsFatal as exc:
+            raise DeviceConnectError(str(exc) or None) from exc
+        except OSError as exc:
+            raise DeviceConnectError(
+                f"Connection to {self._host}:{self._port} lost: {exc}"
+            ) from exc
+
+    def _command(
+        self,
+        command: str,
+        params: dict[str, str] | None = None,
+        **kwargs: str,
+    ) -> list[dict[str, Any]]:
+        """Run a RouterOS command such as `/ping` and collect its replies."""
+        if self._api is None:
+            raise DeviceConnectError("The API session is not open.")
+        payload: dict[str, str] = dict(params or {})
+        payload.update(kwargs)
+        try:
+            return [dict(row) for row in self._api(command, **payload)]
+        except _RouterOsTrap as exc:
+            raise DeviceApiError(f"{command}: {exc}") from exc
+        except _RouterOsFatal as exc:
+            raise DeviceConnectError(str(exc) or None) from exc
+        except OSError as exc:
+            raise DeviceConnectError(
+                f"Connection to {self._host}:{self._port} lost: {exc}"
+            ) from exc
+
+
+# --------------------------------------------------------------------------- #
+# REST API (httpx)
+# --------------------------------------------------------------------------- #
+class MikroTikRestAdapter:
+    """RouterOS 7 REST API (`protocol = rest`, port 80 or 443)."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        timeout: float = 8.0,
+        verify_tls: bool = False,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._username = username
+        self._password = password
+        self._timeout = timeout
+        # Routers ship self-signed certificates; the admin already trusts the
+        # host IP it typed into the dashboard.
+        self._verify_tls = verify_tls
+        self._client: "httpx.Client | None" = None
+
+    @property
+    def _scheme(self) -> str:
+        return "https" if self._port in _TLS_PORTS else "http"
+
+    # --------------------------------------------------------------- lifecycle
+    def open(self) -> None:
+        if self._client is not None:
+            return
+        if _httpx is None:  # pragma: no cover
+            raise DeviceConnectError(
+                "httpx is not installed in this image; rebuild the backend."
+            )
+        self._client = _httpx.Client(
+            base_url=f"{self._scheme}://{self._host}:{self._port}/rest",
+            auth=(self._username, self._password),
+            timeout=self._timeout,
+            verify=self._verify_tls,
+            follow_redirects=False,
+        )
+        # REST has no session: authentication happens per request, so identity
+        # doubles as the login probe.
+        self.identity()
+
+    def close(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()
+
+    # ------------------------------------------------------------------ reads
+    def identity(self) -> dict[str, Any]:
+        rows = self._request("GET", "/system/resource")
+        return rows[0] if rows else {}
+
+    def list_services(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/service")
+
+    def list_ip_addresses(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/address")
+
+    def list_hotspots(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot")
+
+    def list_interfaces(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/interface")
+
+    def license_level(self) -> int | None:
+        rows = self._request("GET", "/system/license")
+        return _as_int(rows[0].get("nlevel")) if rows else None
+
+    def system_clock(self) -> dict[str, Any]:
+        rows = self._request("GET", "/system/clock")
+        return rows[0] if rows else {}
+
+    def list_ip_pools(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/pool")
+
+    def list_dhcp_leases(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/dhcp-server/lease")
+
+    def list_walled_garden(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/walled-garden")
+
+    def add_walled_garden_rule(self, params: dict[str, str]) -> dict[str, Any]:
+        # RouterOS REST adds with PUT (POST means "run command") and answers
+        # 400 "no such command" if POST is used on a menu.
+        rows = self._request(
+            "PUT", "/ip/hotspot/walled-garden", json=params
+        )
+        return rows[0] if rows else {}
+
+    def remove_walled_garden_rule(self, rule_id: str) -> None:
+        # RouterOS ids look like `*1`; escaping the asterisk makes the router
+        # answer 400 "missing or invalid resource identifier".
+        self._request(
+            "DELETE", f"/ip/hotspot/walled-garden/{quote(rule_id, safe='*')}"
+        )
+
+    def list_wireless(self) -> list[dict[str, Any]]:
+        for path in ("/interface/wifi", "/interface/wireless"):
+            try:
+                return self._request("GET", path)
+            except DeviceApiError:
+                continue
+        return []
+
+    def set_interface_disabled(self, interface_id: str, disabled: bool) -> None:
+        self._request(
+            "PATCH",
+            f"/interface/{quote(interface_id, safe='*')}",
+            json={"disabled": "true" if disabled else "false"},
+        )
+
+    def list_files(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/file")
+
+    def create_backup(self, name: str) -> None:
+        self._request("POST", "/system/backup/save", json={"name": name})
+
+    def remove_file(self, file_id: str) -> None:
+        self._request("POST", "/file/remove", json={".id": file_id})
+
+    def list_logs(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/log")
+
+    def list_active_sessions(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/active")
+
+    def list_ip_bindings(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/ip-binding")
+
+    def remove_active_session(self, active_id: str) -> None:
+        self._request("POST", "/ip/hotspot/active/remove", json={".id": active_id})
+
+    def add_ip_binding(self, params: dict[str, str]) -> dict[str, Any]:
+        # Same REST rule as the walled garden: PUT adds, POST runs a command.
+        rows = self._request("PUT", "/ip/hotspot/ip-binding", json=params)
+        return rows[0] if rows else {}
+
+    def set_ip_binding(self, binding_id: str, params: dict[str, str]) -> None:
+        self._request(
+            "PATCH",
+            f"/ip/hotspot/ip-binding/{quote(binding_id, safe='*')}",
+            json=params,
+        )
+
+    def remove_ip_binding(self, binding_id: str) -> None:
+        self._request(
+            "POST", "/ip/hotspot/ip-binding/remove", json={".id": binding_id}
+        )
+
+    def ping(self, address: str, count: int) -> dict[str, Any]:
+        rows = self._request(
+            "POST", "/ping", params={"address": address, "count": str(count)}
+        )
+        for row in rows:
+            if "received" in row or "sent" in row:
+                return row
+        replies = sum(1 for row in rows if row.get("time"))
+        return {
+            "sent": count,
+            "received": replies,
+            "status": "success" if replies else "timeout",
+        }
+
+    # ---------------------------------------------------------------- helpers
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, str] | None = None,
+        json: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if self._client is None:
+            raise DeviceConnectError("The API session is not open.")
+        assert _httpx is not None  # narrowed by open()
+        try:
+            response = self._client.request(method, path, params=params, json=json)
+        except (_httpx.ConnectError, _httpx.ConnectTimeout) as exc:
+            raise DeviceConnectError(
+                f"Cannot open {self._host}:{self._port}: {exc}"
+            ) from exc
+        except _httpx.HTTPError as exc:
+            raise DeviceConnectError(
+                f"Connection to {self._host}:{self._port} failed: {exc}"
+            ) from exc
+
+        if response.status_code in (401, 403):
+            raise DeviceAuthenticationError()
+        if response.status_code >= 400:
+            raise DeviceApiError(
+                f"{path}: HTTP {response.status_code} - {response.text[:200]}"
+            )
+
+        payload = self._json_payload(response, path)
+        if isinstance(payload, dict):
+            return [payload]
+        if isinstance(payload, list):
+            return [row for row in payload if isinstance(row, dict)]
+        return []
+
+    @staticmethod
+    def _json_payload(response: "httpx.Response", path: str) -> Any:
+        """Parse a RouterOS JSON body, tolerating non-UTF-8 file names.
+
+        `GET /file` lists every file on disk and RouterOS emits the names
+        verbatim, so one name carrying a stray byte (0x89 in the reported
+        case) makes the whole body invalid UTF-8: `response.json()` raises
+        `UnicodeDecodeError` and an otherwise fine listing becomes a 500.
+
+        Bytes that cannot be decoded are replaced rather than fatal; the
+        replacement only affects the displayed name, because file actions use
+        the RouterOS `.id`, not the name.
+        """
+        if not response.content:
+            return []
+        try:
+            return response.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            text = response.content.decode("utf-8", errors="replace")
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError as exc:
+                content_type = response.headers.get("content-type", "unknown")
+                raise DeviceApiError(
+                    f"{path}: the router returned {content_type}, not JSON."
+                ) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Factory
+# --------------------------------------------------------------------------- #
+class MikroTikAdapterFactory:
+    """Build the adapter that matches `device.protocol`.
+
+    Injected into the health service as a plain callable, so the domain layer
+    only sees `Callable[[Device], MikroTikPort]`.
+    """
+
+    def __init__(
+        self, *, timeout_seconds: float = 8.0, verify_tls: bool = False
+    ) -> None:
+        self._timeout = timeout_seconds
+        self._verify_tls = verify_tls
+
+    @classmethod
+    def from_settings(cls, settings: Settings | None = None) -> "MikroTikAdapterFactory":
+        settings = settings or get_settings()
+        return cls(timeout_seconds=settings.device_api_timeout_seconds)
+
+    def __call__(self, device: Device) -> MikroTikPort:
+        if device.protocol == "rest":
+            return MikroTikRestAdapter(
+                host=device.host_ip,
+                port=device.api_port,
+                username=device.username,
+                password=device.password,
+                timeout=self._timeout,
+                verify_tls=self._verify_tls,
+            )
+        return MikroTikBinaryAdapter(
+            host=device.host_ip,
+            port=device.api_port,
+            username=device.username,
+            password=device.password,
+            timeout=self._timeout,
+        )
+
+
+def build_adapter(device: Device, settings: Settings | None = None) -> MikroTikPort:
+    """Convenience entry point for one-off adapters (scripts, tests)."""
+    return MikroTikAdapterFactory.from_settings(settings)(device)

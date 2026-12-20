@@ -1,0 +1,87 @@
+"""GetActiveSessions query - live hotspot sessions read from the router.
+
+Read-only by design: this never writes to the database and never changes the
+device status. A router that cannot be reached raises `DeviceConnectError`,
+which the HTTP layer maps to 504 so the dashboard can offer "retry".
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Callable
+
+from app.devices.application.dto import ActiveSessionsDTO, HotspotSessionDTO
+from app.devices.domain.exceptions import DeviceNotFound
+from app.devices.domain.repositories.device_repository import DeviceRepository
+from app.shared.clock import utcnow
+
+if TYPE_CHECKING:  # typing only - keeps the domain/infrastructure edge thin
+    from app.devices.infrastructure.network.mikrotik_adapter import AdapterFactory
+
+
+@dataclass(frozen=True, slots=True)
+class GetActiveSessionsQuery:
+    device_id: int
+
+
+class GetActiveSessionsHandler:
+    def __init__(
+        self,
+        *,
+        device_repository: DeviceRepository,
+        adapter_factory: "AdapterFactory",
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._devices = device_repository
+        self._adapter_factory = adapter_factory
+        self._clock = clock
+
+    def handle(self, query: GetActiveSessionsQuery) -> ActiveSessionsDTO:
+        device = self._devices.get(query.device_id)
+        if device is None:
+            raise DeviceNotFound()
+
+        adapter = self._adapter_factory(device)
+        try:
+            adapter.open()
+            rows = adapter.list_active_sessions()
+        finally:
+            try:
+                adapter.close()
+            except Exception:  # noqa: BLE001 - closing must never mask the result
+                pass
+
+        sessions = [_to_session(row) for row in rows]
+        return ActiveSessionsDTO(
+            device_id=device.id or query.device_id,
+            host_ip=device.host_ip,
+            fetched_at=self._clock(),
+            total=len(sessions),
+            sessions=sessions,
+        )
+
+
+def _to_session(row: dict[str, Any]) -> HotspotSessionDTO:
+    return HotspotSessionDTO(
+        session_id=str(row.get("id") or row.get(".id") or ""),
+        username=str(row.get("user") or row.get("username") or ""),
+        ip_address=_str_or_none(row.get("address")),
+        mac_address=_str_or_none(row.get("mac-address")),
+        uptime=_str_or_none(row.get("uptime")),
+        bytes_in=_int_or_none(row.get("bytes-in")),
+        bytes_out=_int_or_none(row.get("bytes-out")),
+        login_by=_str_or_none(row.get("login-by")),
+    )
+
+
+def _str_or_none(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text or None
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None

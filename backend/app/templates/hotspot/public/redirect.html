@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jojo&rsquo;s Community Network - Redirecting</title>
+  <!-- RouterOS already resolved the destination; the portal is only a fallback. -->
+  <meta http-equiv="refresh" content="0; url=$(link-redirect)" />
+</head>
+<body class="kojo-hotspot">
+  <main class="kojo-card">
+    <h1 class="kojo-title">Taking you online…</h1>
+    <p class="kojo-subtitle">You will be redirected to $(link-redirect).</p>
+
+    <a class="kojo-button" href="$(link-redirect)">Continue</a>
+
+    <p class="kojo-footer">
+      Nothing happens? Manage your vouchers on
+      <a class="kojo-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">the portal</a>.
+    </p>
+  </main>
+</body>
+</html>

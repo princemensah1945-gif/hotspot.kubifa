@@ -1,0 +1,585 @@
+"""Live session aggregation and authoritative connection actions.
+
+The router is the source of truth. Every action in this service is issued to
+the router, then **re-read** from the router before success is reported. A
+command that the router accepts but that does not change the observable state
+raises `SessionActionNotConfirmed` instead of silently succeeding.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable, Final, Protocol, Sequence
+
+from app.devices.domain.entities.device import ACTIVE as DEVICE_ACTIVE
+from app.devices.domain.entities.device import Device
+from app.devices.domain.exceptions import DeviceError
+from app.devices.domain.repositories.device_repository import DeviceRepository
+from app.sessions.domain.entities.live_session import (
+    ACTIVE,
+    BANNED,
+    BINDING_BLOCKED,
+    BINDING_BYPASSED,
+    BYPASSED,
+    CONNECTED,
+    IDLE,
+    LiveSession,
+    normalise_mac,
+)
+from app.sessions.domain.exceptions import (
+    InvalidMac,
+    NoActiveSession,
+    SessionActionFailed,
+    SessionActionNotConfirmed,
+    SessionNotFound,
+)
+from app.sessions.domain.repositories.session_repository import SessionRepository
+from app.shared.clock import utcnow
+
+_DEVICE_PAGE_LIMIT: Final = 500
+_LOGGED_IN: Final = frozenset({ACTIVE, IDLE})
+
+
+# --------------------------------------------------------------------------- #
+# Router port (implemented in `infrastructure/network`)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True, slots=True)
+class RouterSnapshot:
+    """One router's active sessions, DHCP leases and ip-bindings."""
+
+    active_sessions: list[dict[str, Any]]
+    leases: list[dict[str, Any]]
+    bindings: list[dict[str, Any]]
+
+
+class SessionRouterPort(Protocol):
+    """What the service needs from a router connection."""
+
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def snapshot(self) -> RouterSnapshot: ...
+
+    def kick(self, active_id: str) -> None: ...
+
+    def set_binding(self, mac: str, binding_type: str) -> None: ...
+
+
+SessionAdapterFactory = Callable[[Device], SessionRouterPort]
+
+
+# --------------------------------------------------------------------------- #
+# Results
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True, slots=True)
+class RouterError:
+    device_id: int
+    host_ip: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    total_online: int
+    active: int
+    idle: int
+    no_login: int
+    bypassed: int
+    banned: int
+    overloaded_routers: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionOverview:
+    sessions: list[LiveSession]
+    summary: SessionSummary
+    errors: list[RouterError]
+    fetched_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SessionActionResult:
+    action: str
+    mac: str
+    device_id: int
+    host_ip: str
+    state: str
+    message: str
+    kicked: bool = False
+    radius_rows_deleted: int = 0
+
+
+# --------------------------------------------------------------------------- #
+# Internal draft used while merging the three router menus
+# --------------------------------------------------------------------------- #
+@dataclass(slots=True)
+class _Draft:
+    mac: str
+    ip: str | None = None
+    hostname: str | None = None
+    username: str | None = None
+    connected: str | None = None
+    bytes_in: int = 0
+    bytes_out: int = 0
+    state: str = CONNECTED
+    active_id: str | None = None
+    binding_id: str | None = None
+
+
+class SessionService:
+    """Reads all ACTIVE routers and executes the four admin actions."""
+
+    def __init__(
+        self,
+        *,
+        devices: DeviceRepository,
+        vouchers: SessionRepository,
+        adapters: SessionAdapterFactory,
+        max_idle_seconds: int = 300,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._devices = devices
+        self._vouchers = vouchers
+        self._adapters = adapters
+        # A DHCP lease keeps status=bound long after the device leaves, so a
+        # lease only counts as "present" while its `last-seen` age is below
+        # this. Same budget the UI uses for idle users.
+        self._max_idle_seconds = max(0, int(max_idle_seconds))
+        self._clock = clock
+
+    # ---------------------------------------------------------------- reads --
+    def list(self) -> SessionOverview:
+        devices = self._active_devices()
+        sessions: list[LiveSession] = []
+        errors: list[RouterError] = []
+
+        for device in devices:
+            adapter = self._adapters(device)
+            try:
+                adapter.open()
+                snapshot = adapter.snapshot()
+            except DeviceError as exc:
+                errors.append(
+                    RouterError(
+                        device_id=_device_id(device),
+                        host_ip=device.host_ip,
+                        message=str(exc),
+                    )
+                )
+                continue
+            finally:
+                adapter.close()
+
+            sessions.extend(self._build(device, snapshot))
+
+        sessions.sort(key=lambda item: item.sort_key)
+        return SessionOverview(
+            sessions=sessions,
+            summary=_summarise(sessions, devices),
+            errors=errors,
+            fetched_at=self._clock(),
+        )
+
+    # -------------------------------------------------------------- actions --
+    def kick(self, mac: str, device_id: int | None = None) -> SessionActionResult:
+        canonical = self._canonical(mac)
+
+        def action(
+            device: Device, adapter: SessionRouterPort, session: LiveSession
+        ) -> SessionActionResult:
+            if not session.active_id:
+                raise NoActiveSession(
+                    "That device is connected but has no hotspot login to kick."
+                )
+            adapter.kick(session.active_id)
+            if _active_row(adapter.snapshot(), canonical) is not None:
+                raise SessionActionNotConfirmed(
+                    "The router still lists the session after the kick out."
+                )
+            return SessionActionResult(
+                action="kickout",
+                mac=canonical,
+                device_id=_device_id(device),
+                host_ip=device.host_ip,
+                state=CONNECTED,
+                message="Session disconnected on the router.",
+                kicked=True,
+            )
+
+        return self._act(canonical, device_id, action)
+
+    def reset(self, mac: str, device_id: int | None = None) -> SessionActionResult:
+        canonical = self._canonical(mac)
+
+        def action(
+            device: Device, adapter: SessionRouterPort, session: LiveSession
+        ) -> SessionActionResult:
+            voucher = self._vouchers.find_voucher_by_mac(canonical)
+            deleted = 0
+            if voucher is not None:
+                deleted = self._vouchers.delete_radius_credentials(
+                    voucher.hidden_username
+                )
+
+            kicked = False
+            if session.active_id:
+                adapter.kick(session.active_id)
+                if _active_row(adapter.snapshot(), canonical) is not None:
+                    raise SessionActionNotConfirmed(
+                        "The router still lists the session after the reset."
+                    )
+                kicked = True
+
+            return SessionActionResult(
+                action="reset",
+                mac=canonical,
+                device_id=_device_id(device),
+                host_ip=device.host_ip,
+                state=CONNECTED,
+                message=(
+                    "RADIUS credentials cleared; the device must redeem a new "
+                    "voucher."
+                ),
+                kicked=kicked,
+                radius_rows_deleted=deleted,
+            )
+
+        return self._act(canonical, device_id, action)
+
+    def bypass(self, mac: str, device_id: int | None = None) -> SessionActionResult:
+        return self._set_binding(mac, BINDING_BYPASSED, BYPASSED, device_id)
+
+    def ban(self, mac: str, device_id: int | None = None) -> SessionActionResult:
+        return self._set_binding(mac, BINDING_BLOCKED, BANNED, device_id)
+
+    # ---------------------------------------------------------------- helper --
+    def _set_binding(
+        self,
+        mac: str,
+        binding_type: str,
+        state: str,
+        device_id: int | None,
+    ) -> SessionActionResult:
+        canonical = self._canonical(mac)
+
+        def action(
+            device: Device, adapter: SessionRouterPort, session: LiveSession
+        ) -> SessionActionResult:
+            adapter.set_binding(canonical, binding_type)
+            snapshot = adapter.snapshot()
+            binding = _binding_row(snapshot, canonical)
+            actual = _text(binding.get("type")).lower() if binding else None
+            if actual != binding_type:
+                raise SessionActionNotConfirmed(
+                    "The router did not keep the requested ip-binding."
+                )
+
+            kicked = False
+            if state == BANNED and session.active_id:
+                # A ban has to bite immediately: drop the live login too.
+                adapter.kick(session.active_id)
+                if _active_row(adapter.snapshot(), canonical) is not None:
+                    raise SessionActionNotConfirmed(
+                        "The device was banned but its live session survived."
+                    )
+                kicked = True
+
+            return SessionActionResult(
+                action="bypass" if state == BYPASSED else "ban",
+                mac=canonical,
+                device_id=_device_id(device),
+                host_ip=device.host_ip,
+                state=state,
+                message=(
+                    "Device is now bypassed on the router."
+                    if state == BYPASSED
+                    else "Device is now blocked on the router and was disconnected."
+                ),
+                kicked=kicked,
+            )
+
+        return self._act(canonical, device_id, action)
+
+    def _act(
+        self,
+        canonical: str,
+        device_id: int | None,
+        action: Callable[
+            [Device, SessionRouterPort, LiveSession], SessionActionResult
+        ],
+    ) -> SessionActionResult:
+        errors: list[str] = []
+        for device in self._candidate_devices(device_id):
+            adapter = self._adapters(device)
+            try:
+                adapter.open()
+                snapshot = adapter.snapshot()
+                session = _find(self._build(device, snapshot), canonical)
+                if session is None:
+                    continue
+                return action(device, adapter, session)
+            except DeviceError as exc:
+                errors.append(f"{device.host_ip}: {exc}")
+                if device_id is not None:
+                    break
+            finally:
+                adapter.close()
+
+        if errors:
+            raise SessionActionFailed("; ".join(errors))
+        raise SessionNotFound()
+
+    def _candidate_devices(self, device_id: int | None) -> list[Device]:
+        if device_id is None:
+            return self._active_devices()
+        device = self._devices.get(device_id)
+        if device is None:
+            raise SessionNotFound("That router is not registered.")
+        return [device]
+
+    def _active_devices(self) -> list[Device]:
+        items, _ = self._devices.list(
+            branch_id=None,
+            status=DEVICE_ACTIVE,
+            search=None,
+            offset=0,
+            limit=_DEVICE_PAGE_LIMIT,
+        )
+        return items
+
+    def _build(
+        self, device: Device, snapshot: RouterSnapshot
+    ) -> list[LiveSession]:
+        drafts: dict[str, _Draft] = {}
+
+        # 1) ip-bindings: POLICY ONLY. A binding is configuration - it is meant
+        #    to outlive the device - so it may DECORATE a device that is
+        #    present, but it must never create a row on its own. That is how
+        #    bypassed devices kept showing up days after they left the Wi-Fi.
+        bindings: dict[str, _Draft] = {}
+        for row in snapshot.bindings:
+            mac = normalise_mac(_text(row.get("mac-address")))
+            binding_type = (_text(row.get("type")) or "").lower()
+            if mac is None or binding_type not in (BINDING_BYPASSED, BINDING_BLOCKED):
+                continue
+            bindings[mac] = _Draft(
+                mac=mac,
+                ip=_text(row.get("address")),
+                state=BYPASSED if binding_type == BINDING_BYPASSED else BANNED,
+                binding_id=_text(row.get(".id")),
+            )
+
+        # 2) active hotspot sessions: logged in.
+        for row in snapshot.active_sessions:
+            mac = normalise_mac(_text(row.get("mac-address")))
+            if mac is None:
+                continue
+            bytes_in = _as_int(row.get("bytes-in"))
+            bytes_out = _as_int(row.get("bytes-out"))
+            draft = drafts.setdefault(mac, _Draft(mac=mac))
+            draft.active_id = _text(row.get(".id")) or draft.active_id
+            draft.username = _text(row.get("user")) or draft.username
+            draft.connected = _text(row.get("uptime")) or draft.connected
+            draft.bytes_in = bytes_in
+            draft.bytes_out = bytes_out
+            draft.ip = _text(row.get("address")) or draft.ip
+            if draft.state not in (BYPASSED, BANNED):
+                draft.state = ACTIVE if (bytes_in + bytes_out) > 0 else IDLE
+
+        # 3) DHCP leases: physically connected, no hotspot login yet.
+        for row in snapshot.leases:
+            mac = normalise_mac(_text(row.get("mac-address")))
+            if mac is None:
+                continue
+            status = (_text(row.get("status")) or "bound").lower()
+            if status != "bound":
+                continue
+            # `bound` survives the device leaving (until the lease expires), so
+            # it is not evidence of presence. `last-seen` is the age of the
+            # last contact - the only honest signal RouterOS gives us here.
+            age = _duration_seconds(_text(row.get("last-seen")))
+            if age is None or age > self._max_idle_seconds:
+                continue
+            draft = drafts.setdefault(mac, _Draft(mac=mac))
+            if draft.ip is None:
+                draft.ip = _text(row.get("address"))
+            if draft.hostname is None:
+                draft.hostname = _text(row.get("host-name"))
+            if draft.connected is None:
+                draft.connected = _text(row.get("last-seen"))
+
+        # 4) Overlay the bypassed/blocked bindings on devices that are actually
+        #    present. A binding whose device is gone is simply not emitted.
+        for mac, binding in bindings.items():
+            draft = drafts.get(mac)
+            if draft is None:
+                continue
+            draft.state = binding.state
+            draft.binding_id = binding.binding_id
+            if draft.ip is None:
+                draft.ip = binding.ip
+
+        if not drafts:
+            return []
+
+        lookups = self._vouchers.find_vouchers_by_macs(list(drafts))
+        sessions: list[LiveSession] = []
+        for mac, draft in drafts.items():
+            lookup = lookups.get(mac)
+            sessions.append(
+                LiveSession(
+                    mac=mac,
+                    device_id=_device_id(device),
+                    host_ip=device.host_ip,
+                    branch_name=device.branch_name,
+                    branch_id=device.branch_id,
+                    ip=draft.ip,
+                    hostname=draft.hostname,
+                    username=draft.username,
+                    connected=draft.connected,
+                    bytes_in=draft.bytes_in,
+                    bytes_out=draft.bytes_out,
+                    state=draft.state,
+                    plan_id=lookup.plan_id if lookup else None,
+                    plan_name=lookup.plan_name if lookup else None,
+                    voucher_code=lookup.code if lookup else None,
+                    expires_at=lookup.expires_at if lookup else None,
+                    active_id=draft.active_id,
+                    binding_id=draft.binding_id,
+                )
+            )
+        sessions.sort(key=lambda item: item.sort_key)
+        return sessions
+
+    @staticmethod
+    def _canonical(mac: str) -> str:
+        canonical = normalise_mac(mac)
+        if canonical is None:
+            raise InvalidMac()
+        return canonical
+
+
+# --------------------------------------------------------------------------- #
+# Pure helpers
+# --------------------------------------------------------------------------- #
+def _summarise(
+    sessions: Sequence[LiveSession], devices: Sequence[Device]
+) -> SessionSummary:
+    active = sum(1 for item in sessions if item.state == ACTIVE)
+    idle = sum(1 for item in sessions if item.state == IDLE)
+    no_login = sum(1 for item in sessions if item.state == CONNECTED)
+    bypassed = sum(1 for item in sessions if item.state == BYPASSED)
+    banned = sum(1 for item in sessions if item.state == BANNED)
+
+    logged_in: dict[int, int] = {}
+    for item in sessions:
+        if item.state in _LOGGED_IN:
+            logged_in[item.device_id] = logged_in.get(item.device_id, 0) + 1
+
+    capacities = {_device_id(device): device.capacity for device in devices}
+    overloaded = 0
+    for device_id, count in logged_in.items():
+        capacity = capacities.get(device_id)
+        if capacity is not None and capacity > 0 and count >= capacity:
+            overloaded += 1
+
+    return SessionSummary(
+        total_online=active + idle + no_login + bypassed,
+        active=active,
+        idle=idle,
+        no_login=no_login,
+        bypassed=bypassed,
+        banned=banned,
+        overloaded_routers=overloaded,
+    )
+
+
+def _find(sessions: Sequence[LiveSession], mac: str) -> LiveSession | None:
+    for item in sessions:
+        if item.mac == mac:
+            return item
+    return None
+
+
+def _active_row(snapshot: RouterSnapshot, mac: str) -> dict[str, Any] | None:
+    for row in snapshot.active_sessions:
+        if normalise_mac(_text(row.get("mac-address"))) == mac:
+            return row
+    return None
+
+
+def _binding_row(snapshot: RouterSnapshot, mac: str) -> dict[str, Any] | None:
+    for row in snapshot.bindings:
+        if normalise_mac(_text(row.get("mac-address"))) == mac:
+            return row
+    return None
+
+
+def _device_id(device: Device) -> int:
+    return int(device.id or 0)
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _as_int(value: Any) -> int:
+    if value is None:
+        return 0
+    try:
+        return max(0, int(str(value).strip()))
+    except (TypeError, ValueError):
+        try:
+            return max(0, int(float(str(value).strip())))
+        except (TypeError, ValueError):
+            return 0
+
+
+# RouterOS durations: "42s ago", "1h22m2s ago", "2d3h", "1w2d03:04:05",
+# "never". Returns None when the value carries no usable age.
+_DURATION_PARTS: Final = (
+    (re.compile(r"(\d+)w"), 7 * 24 * 3600),
+    (re.compile(r"(\d+)d"), 24 * 3600),
+    (re.compile(r"(\d+)h"), 3600),
+    (re.compile(r"(\d+)m(?!s)"), 60),
+    (re.compile(r"(\d+)s"), 1),
+)
+_HHMMSS = re.compile(r"(\d+):(\d{2}):(\d{2})")
+
+
+def _duration_seconds(value: str) -> int | None:
+    """Age encoded in a RouterOS duration string, in seconds.
+
+    `last-seen` is exactly this: how long ago the router last saw the device.
+    "never" / empty / unparsable all mean "unknown", which is treated as
+    "not present" by the caller.
+    """
+    text = (value or "").strip().lower()
+    if text.endswith("ago"):
+        text = text[: -len("ago")].strip()
+    if not text or text in {"never", "-", "unknown"}:
+        return None
+
+    total = 0
+    matched = False
+    for pattern, factor in _DURATION_PARTS:
+        found = pattern.search(text)
+        if found is not None:
+            total += int(found.group(1)) * factor
+            matched = True
+
+    clock = _HHMMSS.search(text)
+    if clock is not None:
+        total += (
+            int(clock.group(1)) * 3600
+            + int(clock.group(2)) * 60
+            + int(clock.group(3))
+        )
+        matched = True
+
+    return total if matched else None

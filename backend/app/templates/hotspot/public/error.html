@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jojo&rsquo;s Community Network - Connection error</title>
+</head>
+<body class="kojo-hotspot">
+  <main class="kojo-card">
+    <h1 class="kojo-title">Could not connect</h1>
+
+    $(if error)
+      <div class="kojo-alert" role="alert">$(error)</div>
+    $(endif)
+
+    <p class="kojo-footer">
+      Check that your voucher is still valid, then try again from the
+      <a class="kojo-link" href="$(link-login-only)">login page</a>.
+      You can also buy a new voucher on
+      <a class="kojo-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">the portal</a>.
+    </p>
+  </main>
+</body>
+</html>

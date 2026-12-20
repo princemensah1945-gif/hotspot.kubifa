@@ -1,0 +1,43 @@
+"""UpdateBranch use case (partial update, including disable)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.branches.application.dto import BranchDTO
+from app.branches.domain.exceptions import BranchNotFound
+from app.branches.domain.repositories.branch_repository import BranchRepository
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateBranchCommand:
+    branch_id: int
+    name: str | None = None
+    location: str | None = None
+    timezone: str | None = None
+    is_active: bool | None = None
+
+
+class UpdateBranchHandler:
+    def __init__(self, repository: BranchRepository) -> None:
+        self._repository = repository
+
+    def handle(self, command: UpdateBranchCommand) -> BranchDTO:
+        branch = self._repository.get(command.branch_id)
+        if branch is None:
+            raise BranchNotFound()
+
+        changes: dict[str, object] = {
+            field: value
+            for field, value in (
+                ("name", command.name),
+                ("location", command.location),
+                ("timezone", command.timezone),
+            )
+            if value is not None
+        }
+        if command.is_active is not None:
+            changes["is_active"] = command.is_active
+
+        updated = branch.change(**changes) if changes else branch
+        return BranchDTO.from_entity(self._repository.update(updated))

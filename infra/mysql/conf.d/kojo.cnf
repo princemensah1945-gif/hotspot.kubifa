@@ -1,0 +1,26 @@
+# =============================================================================
+# Kojo's Hotspot - MySQL server defaults
+# Mounted at /etc/mysql/conf.d/kojo.cnf (read-only).
+# =============================================================================
+[mysqld]
+# InnoDB everywhere: RADIUS accounting writes and Kojo voucher redemption must
+# be transactional. MyISAM is not supported by this platform.
+default-storage-engine                = InnoDB
+character-set-server                  = utf8mb4
+collation-server                      = utf8mb4_0900_ai_ci
+
+# Durability first: the RADIUS path is write-heavy, so we accept the fsync cost.
+innodb_flush_log_at_trx_commit        = 1
+innodb_flush_method                   = O_DIRECT
+innodb_buffer_pool_size               = 256M
+innodb_log_file_size                  = 128M
+
+# Connections: backend pool + Celery workers + FreeRADIUS pool (max 10).
+max_connections                       = 200
+max_allowed_packet                    = 64M
+
+# Timezone: everything is stored in UTC; presentation is a frontend concern.
+default-time-zone                     = '+00:00'
+
+[client]
+default-character-set                 = utf8mb4

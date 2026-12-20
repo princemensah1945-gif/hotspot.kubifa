@@ -1,0 +1,78 @@
+##############################################################################
+# Kojo's Hotspot - FreeRADIUS SQL module (MySQL backend)
+#
+# Repo path   : radius/mods-enabled/sql
+# Mounted at  : /etc/freeradius/mods-available/sql
+#               (the image's mods-enabled/sql symlink points here)
+#
+# SHARED DATABASE PATTERN
+# -----------------------
+# FreeRADIUS and the Kojo backend use the SAME MySQL instance and the SAME
+# database. Do not create a second database: voucher redemption and the RADIUS
+# writes it triggers must be able to share one transaction.
+#
+# CREDENTIALS
+# -----------
+# Everything below comes from the environment. The `radius` MySQL account has
+# read/write on the RADIUS tables only (see infra/mysql/init/03-kojo-roles.sql)
+# and is NOT the application account and NOT root.
+##############################################################################
+
+sql {
+	# MySQL dialect: uses the stock raddb/mods-config/sql/main/mysql/queries.conf
+	dialect = "mysql"
+	driver = "rlm_sql_${dialect}"
+
+	mysql {
+		# Log server-side warnings on query errors (auto = when available).
+		warnings = auto
+	}
+
+	# ----------------------------------------------------------- connection --
+	# FreeRADIUS 3 config syntax: $ENV{VAR} (NOT ${env:VAR}).
+	server = "$ENV{RADIUS_DB_HOST}"
+	port = $ENV{RADIUS_DB_PORT}
+	login = "$ENV{RADIUS_DB_USER}"
+	password = "$ENV{RADIUS_DB_PASSWORD}"
+
+	# The shared Kojo database (FreeRADIUS tables + Kojo extension tables).
+	radius_db = "$ENV{RADIUS_DB_NAME}"
+
+	# -------------------------------------------------------------- tables ---
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+
+	# ------------------------------------------------------------- behaviour --
+	# Remove stale sessions if checkrad does not see a double login.
+	delete_stale_sessions = yes
+
+	# read_clients = yes -> NAS devices come from the `nas` table, which the
+	# Devices context keeps in sync (host IP + shared secret). This is what
+	# authorises the MikroTik routers as RADIUS clients.
+	read_clients = yes
+	client_table = "nas"
+
+	# Attribute used to attach radgroupcheck/radgroupreply rows to a user.
+	group_attribute = "SQL-Group"
+
+	# ------------------------------------------------------------- pool ------
+	pool {
+		start = 2
+		min = 1
+		max = 10
+		spare = 3
+		uses = 0
+		lifetime = 0
+		idle_timeout = 60
+		retry_delay = 1
+	}
+
+	# Authorisation/accounting queries (stock FreeRADIUS file, unmodified).
+	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

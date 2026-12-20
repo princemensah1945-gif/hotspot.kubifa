@@ -1,0 +1,2 @@
+ATTRIBUTE User-Name 1 string
+ATTRIBUTE Message-Authenticator 80 octets

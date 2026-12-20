@@ -1,0 +1,1 @@
+"""Voucher value objects."""

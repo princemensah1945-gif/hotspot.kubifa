@@ -1,0 +1,1 @@
+"""Shared SMS sending context."""

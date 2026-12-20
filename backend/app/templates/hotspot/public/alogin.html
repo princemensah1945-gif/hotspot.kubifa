@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jojo&rsquo;s Community Network</title>
+</head>
+<!--
+  "After login" (alogin) shim - a handoff, not a page.
+
+  RouterOS serves this only when a successful login carries no usable `dst`
+  (the normal flow returns the voucher form's `dst` straight to the portal, so
+  this file is never shown). It used to print the router's own counters, which
+  duplicated the portal in a second styling and still left the customer without
+  their plan balance, so it now forwards to the same React session page as
+  `status.html`.
+
+  CNA note: iOS/Android captive popups close themselves as soon as internet is
+  granted, and no HTML can prevent that. Reopening the portal (or /status)
+  later lands on this same session page.
+-->
+<body>
+  <div
+    id="kojo-login-done"
+    data-portal="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session"
+    data-mac="$(mac)"
+    data-username="$(username)"
+  ></div>
+
+  <noscript>
+    <p>
+      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session">Open the portal</a>
+    </p>
+  </noscript>
+
+  <script>
+    (function () {
+      var data = document.getElementById('kojo-login-done').dataset;
+      var query = [];
+
+      if (data.mac) query.push('mac=' + encodeURIComponent(data.mac));
+
+      var target = data.portal + (query.length ? '?' + query.join('&') : '');
+
+      // replace(): the router's page must not stay in history, so "back"
+      // returns to the site the customer was browsing.
+      window.location.replace(target);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,91 @@
+##############################################################################
+# Kojo's Hotspot - FreeRADIUS default virtual server
+#
+# Repo path   : radius/sites-enabled/default
+# Mounted at  : /etc/freeradius/sites-available/default
+#               (the image's sites-enabled/default symlink points here)
+#
+# Scope: PAP/CHAP/MS-CHAP against the shared MySQL, plus accounting.
+# EAP (needed for WPA-Enterprise / MSCHAPv2 hotspot logins) is intentionally
+# left out of the scaffold - enable the `eap` module and the `inner-tunnel`
+# site when the AAA requirements are confirmed. See radius/README.md.
+##############################################################################
+
+server default {
+
+	# ------------------------------------------------------------ listeners --
+	# Authentication: MikroTik hotspot / PPP will send Access-Requests here.
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+
+	# Accounting: Start / Interim-Update / Stop.
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	# ------------------------------------------------------------ authorize --
+	# Look the user up in radcheck (+ radusergroup) through the `sql` module.
+	authorize {
+		# Answer RFC 5997 Status-Server probes sent to the auth port (1812).
+		# The dedicated `status` virtual server stays loopback-only on 18121;
+		# this block lets the backend's health probe reach the normal socket.
+		Autz-Type Status-Server {
+			ok
+		}
+		filter_username
+		preprocess
+		chap
+		mschap
+		digest
+		sql
+		expiration
+		logintime
+		pap
+	}
+
+	# --------------------------------------------------------- authenticate --
+	# `sql` above sets Cleartext-Password for PAP; CHAP/MS-CHAP are answered
+	# from the same radcheck value.
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type CHAP {
+			chap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+	}
+
+	# -------------------------------------------------------------- preacct --
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	# ----------------------------------------------------------- accounting --
+	# `detail` keeps a local, append-only journal of accounting packets
+	# (persisted in the freeradius_data volume); `sql` writes radacct.
+	accounting {
+		detail
+		sql
+	}
+
+	# ------------------------------------------------------------- post-auth --
+	# Writes radpostauth (accepted *and* rejected attempts).
+	post-auth {
+		sql
+	}
+
+	pre-proxy {
+	}
+
+	post-proxy {
+	}
+}

@@ -1,0 +1,492 @@
+# =============================================================================
+# dioresaconnect - DEVELOPMENT stack
+#
+#   docker compose up -d --build      # or: make up
+#
+# Design rules encoded here:
+#   * ONE shared MySQL instance holds both the FreeRADIUS schema and the
+#     application tables (shared-database pattern) - never two databases.
+#   * Published ports are bound to 127.0.0.1 and kept to the strict minimum:
+#     backend (API), frontend (Vite), mysql (local SQL tools). Redis and
+#     FreeRADIUS are internal-network only.
+#   * Startup ordering is driven by healthchecks, not by sleep.
+#   * Source trees are bind-mounted for hot reload. docker-compose.prod.yml
+#     removes those mounts.
+# =============================================================================
+name: dioresaConnect
+
+# Shared environment for the backend image (API, worker, beat).
+x-app-environment: &app-environment
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # Dashboard day boundaries and date buckets use this zone.
+  APP_TIMEZONE: ${APP_TIMEZONE:-Africa/Accra}
+  # Centralized device health cadence (beat + failure threshold).
+  ALERT_PING_THRESHOLD: ${ALERT_PING_THRESHOLD:-3}
+  ALERT_PING_INTERVAL_SECONDS: ${ALERT_PING_INTERVAL_SECONDS:-30}
+  ALERT_PING_FAILURE_TTL_SECONDS: ${ALERT_PING_FAILURE_TTL_SECONDS:-900}
+  ALERT_HTML_INTERVAL_SECONDS: ${ALERT_HTML_INTERVAL_SECONDS:-900}
+  # Nightly purge deletes CLOSED incidents older than this many days (0 = off).
+  ALERT_LOG_RETENTION_DAYS: ${ALERT_LOG_RETENTION_DAYS:-30}
+  # Mount point of every API router (admin auth included).
+  API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_NAME: ${MYSQL_DATABASE:-kojo}
+  DB_USER: ${MYSQL_USER:-kojo_app}
+  DB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
+  CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-2}
+  BACKEND_SECRET_KEY: ${BACKEND_SECRET_KEY:?set BACKEND_SECRET_KEY in .env}
+  # --- admin auth (distinct signing key from the customer JWT) ---
+  JWT_ADMIN_SECRET: ${JWT_ADMIN_SECRET:?set JWT_ADMIN_SECRET in .env}
+  JWT_ADMIN_ALGORITHM: ${JWT_ADMIN_ALGORITHM:-HS256}
+  JWT_ADMIN_ACCESS_TTL_SECONDS: ${JWT_ADMIN_ACCESS_TTL_SECONDS:-900}
+  JWT_ADMIN_REFRESH_TTL_SECONDS: ${JWT_ADMIN_REFRESH_TTL_SECONDS:-604800}
+  # Sliding idle timeout stored as the Redis TTL of the refresh token.
+  JWT_ADMIN_SESSION_IDLE_TTL_SECONDS: ${JWT_ADMIN_SESSION_IDLE_TTL_SECONDS:-900}
+  ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
+  ADMIN_COOKIE_SAMESITE: ${ADMIN_COOKIE_SAMESITE:-lax}
+  # --- bootstrap admin consumed by `make seed-admin` (dev only) ---
+  ADMIN_SEED_EMAIL: ${ADMIN_SEED_EMAIL:-}
+  ADMIN_SEED_PHONE: ${ADMIN_SEED_PHONE:-}
+  ADMIN_SEED_PASSWORD: ${ADMIN_SEED_PASSWORD:-}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+  LOGIN_RATE_LIMIT_ENABLED: ${LOGIN_RATE_LIMIT_ENABLED:-true}
+  LOGIN_RATE_LIMIT_ATTEMPTS: ${LOGIN_RATE_LIMIT_ATTEMPTS:-5}
+  LOGIN_RATE_LIMIT_WINDOW_SECONDS: ${LOGIN_RATE_LIMIT_WINDOW_SECONDS:-300}
+  # --- devices: portal + 7-step health gate ---
+  # Walled-garden target the router redirects hotspot clients to.
+  PORTAL_BASE_URL: ${PORTAL_BASE_URL:-http://localhost:8000}
+  DEVICE_TCP_TIMEOUT_SECONDS: ${DEVICE_TCP_TIMEOUT_SECONDS:-4}
+  DEVICE_API_TIMEOUT_SECONDS: ${DEVICE_API_TIMEOUT_SECONDS:-8}
+  DEVICE_PING_TARGET: ${DEVICE_PING_TARGET:-8.8.8.8}
+  DEVICE_PING_COUNT: ${DEVICE_PING_COUNT:-3}
+  # --- hotspot template transfer (Flash / Files tab) ---
+  FILE_TRANSFER_PROTOCOL: ${FILE_TRANSFER_PROTOCOL:-ftp}
+  MIKROTIK_FTP_PORT: ${MIKROTIK_FTP_PORT:-21}
+  MIKROTIK_SFTP_PORT: ${MIKROTIK_SFTP_PORT:-22}
+  FILE_TRANSFER_TIMEOUT_SECONDS: ${FILE_TRANSFER_TIMEOUT_SECONDS:-10}
+  # --- RADIUS ---
+  # Shared secret mirrored into the FreeRADIUS `nas` row for every device.
+  RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET:?set RADIUS_SHARED_SECRET in .env}
+  RADIUS_COA_PORT: ${RADIUS_COA_PORT:-3799}
+  RADIUS_COA_TIMEOUT_SECONDS: ${RADIUS_COA_TIMEOUT_SECONDS:-2}
+  # Default RADIUS configuration seeded into the `radius_configs` table.
+  # Empty RADIUS_SECRET falls back to RADIUS_SHARED_SECRET in the backend.
+  RADIUS_SERVER_IP: ${RADIUS_SERVER_IP:-freeradius}
+  RADIUS_SECRET: ${RADIUS_SECRET:-}
+  RADIUS_AUTH_PORT: ${RADIUS_AUTH_PORT:-1812}
+  RADIUS_ACCT_PORT: ${RADIUS_ACCT_PORT:-1813}
+  RADIUS_STATUS_INTERVAL_SECONDS: ${RADIUS_STATUS_INTERVAL_SECONDS:-300}
+  RADIUS_STATUS_TIMEOUT_SECONDS: ${RADIUS_STATUS_TIMEOUT_SECONDS:-3}
+  # --- VPN / WireGuard hub (VPN context) ---
+  # The hub container owns keys and address allocation; this backend only
+  # calls its REST API. Endpoint host/port is what the ROUTERS dial.
+  WG_HUB_URL: ${WG_HUB_URL:-http://host.docker.internal:51821}
+  WG_HUB_PASSWORD: ${WG_HUB_PASSWORD:-}
+  WG_HUB_PUBLIC_KEY: ${WG_HUB_PUBLIC_KEY:-}
+  WG_HUB_ENDPOINT_HOST: ${WG_HUB_ENDPOINT_HOST:-}
+  WG_HUB_ENDPOINT_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
+  WG_HUB_TIMEOUT_SECONDS: ${WG_HUB_TIMEOUT_SECONDS:-10}
+  WG_VPN_SUBNET: ${WG_VPN_SUBNET:-10.100.0.0/24}
+  WG_ROUTER_LISTEN_PORT: ${WG_ROUTER_LISTEN_PORT:-13231}
+  WG_HANDSHAKE_TIMEOUT_SECONDS: ${WG_HANDSHAKE_TIMEOUT_SECONDS:-180}
+  VPN_HEALTH_INTERVAL_SECONDS: ${VPN_HEALTH_INTERVAL_SECONDS:-60}
+  PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
+  # --- plans + vouchers ---
+  VOUCHER_CODE_LENGTH: ${VOUCHER_CODE_LENGTH:-16}
+  VOUCHER_BATCH_MAX_QUANTITY: ${VOUCHER_BATCH_MAX_QUANTITY:-5000}
+  VOUCHER_LOCK_TTL_SECONDS: ${VOUCHER_LOCK_TTL_SECONDS:-120}
+  # --- public portal rate limiting ---
+  PUBLIC_RATE_LIMIT_ENABLED: ${PUBLIC_RATE_LIMIT_ENABLED:-true}
+  PUBLIC_PURCHASE_RATE_LIMIT_ATTEMPTS: ${PUBLIC_PURCHASE_RATE_LIMIT_ATTEMPTS:-10}
+  PUBLIC_REDEEM_RATE_LIMIT_ATTEMPTS: ${PUBLIC_REDEEM_RATE_LIMIT_ATTEMPTS:-10}
+  PUBLIC_RATE_LIMIT_WINDOW_SECONDS: ${PUBLIC_RATE_LIMIT_WINDOW_SECONDS:-60}
+  # After a 429 on /public/redeem the portal locks Activate for this long.
+  PUBLIC_REDEEM_COOLDOWN_SECONDS: ${PUBLIC_REDEEM_COOLDOWN_SECONDS:-300}
+  # --- ExpressPay (hosted checkout) ---
+  EXPRESSPAY_BASE_URL: ${EXPRESSPAY_BASE_URL:-https://expresspaygh.com/api}
+  EXPRESSPAY_MERCHANT_ID: ${EXPRESSPAY_MERCHANT_ID:-}
+  EXPRESSPAY_API_KEY: ${EXPRESSPAY_API_KEY:-}
+  EXPRESSPAY_CURRENCY: ${EXPRESSPAY_CURRENCY:-GHS}
+  EXPRESSPAY_RETURN_URL: ${EXPRESSPAY_RETURN_URL:-}
+  EXPRESSPAY_CALLBACK_URL: ${EXPRESSPAY_CALLBACK_URL:-}
+  EXPRESSPAY_TIMEOUT_SECONDS: ${EXPRESSPAY_TIMEOUT_SECONDS:-10}
+  # --- SMS backup copy of the voucher ---
+  SMS_BASE_URL: ${SMS_BASE_URL:-}
+  SMS_API_KEY: ${SMS_API_KEY:-}
+  SMS_SENDER_ID: ${SMS_SENDER_ID:-Kojo}
+  SMS_TIMEOUT_SECONDS: ${SMS_TIMEOUT_SECONDS:-10}
+  TZ: ${TZ:-UTC}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend-build: &backend-build
+  context: ./backend
+  dockerfile: Dockerfile
+  target: development
+
+services:
+  # ---------------------------------------------------------------------------
+  # MySQL 8 - the single shared database (FreeRADIUS + application tables).
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0.40
+    container_name: dioresaconnect-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-storage-engine=InnoDB
+      - --max-connections=200
+      - --local-infile=0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-kojo}
+      MYSQL_USER: ${MYSQL_USER:-kojo_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      # Consumed by the role-password init script during first boot.
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-radius}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:?set RADIUS_DB_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    ports:
+      # Local SQL tools only - never 0.0.0.0.
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # 01..04 run in filename order on FIRST boot only (empty data dir).
+      - ./infra/mysql/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/mysql/conf.d:/etc/mysql/conf.d:ro
+    healthcheck:
+      # mysqladmin ping (spec) + proof that the app role can actually log in,
+      # which only becomes true after every init script has run.
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -u root -p"$$MYSQL_ROOT_PASSWORD" --silent && mysql -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" -e "SELECT 1" "$$MYSQL_DATABASE" > /dev/null 2>&1
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Redis 7 - cache, session state, Celery broker + result backend.
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7.4.1-alpine
+    container_name: dioresaconnect-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # FreeRADIUS 3 - AAA against the SHARED MySQL.
+  # NOTE: no `ports:` on purpose. The container is reachable only on the
+  # internal compose network.
+  # ---------------------------------------------------------------------------
+  freeradius:
+    image: freeradius/freeradius-server:3.2.10
+    container_name: dioresaconnect-freeradius
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      RADIUS_DB_HOST: mysql
+      RADIUS_DB_PORT: "3306"
+      RADIUS_DB_NAME: ${MYSQL_DATABASE:-kojo}
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-radius}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:?set RADIUS_DB_PASSWORD in .env}
+      RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET:?set RADIUS_SHARED_SECRET in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./radius/clients.conf:/etc/freeradius/clients.conf:ro
+      # The stock image ships NO mods-enabled/sql symlink, so mount the module
+      # directly into mods-enabled/ to actually load it.
+      - ./radius/mods-enabled/sql:/etc/freeradius/mods-enabled/sql:ro
+      - ./radius/sites-enabled/default:/etc/freeradius/sites-available/default:ro
+      - ./radius/sites-enabled/status:/etc/freeradius/sites-enabled/status:ro
+      - freeradius_data:/var/log/freeradius
+    expose:
+      - "1812/udp"
+      - "1813/udp"
+    ports:
+      # Publish AAA on the router-reachable LAN address only. RADIUS_SERVER_IP
+      # must be an IP literal (Docker DNS names are not resolvable by MikroTik).
+      - "${RADIUS_SERVER_IP:-0.0.0.0}:1812:1812/udp"
+      - "${RADIUS_SERVER_IP:-0.0.0.0}:1813:1813/udp"
+    healthcheck:
+      # Status-Server probe on the loopback-only status socket. radclient reads
+      # attributes from stdin; without one it prints "Nothing to send" and
+      # exits non-zero, which used to mark a working server unhealthy.
+      test:
+        - CMD-SHELL
+        - printf 'Message-Authenticator = 0x00\n' | radclient -x -r 1 -t 3 127.0.0.1:18121 status "$$RADIUS_SHARED_SECRET" > /dev/null 2>&1
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Backend API (FastAPI) - only /health exists.
+  # ---------------------------------------------------------------------------
+  backend:
+    build: *backend-build
+    image: dioresaconnect-backend:dev
+    container_name: dioresaconnect-backend
+    restart: unless-stopped
+    init: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # The API seeds RADIUS state and the health gate expects a live AAA
+      # server; start only after FreeRADIUS passes its Status-Server probe.
+      freeradius:
+        condition: service_healthy
+    environment: *app-environment
+    extra_hosts:
+      # The WireGuard hub runs on the host network (VPN profile).
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Hot reload. The virtualenv lives in /opt/venv, outside the mount.
+      - ./backend:/app
+    ports:
+      # 0.0.0.0 (not 127.0.0.1) so hotspot clients can reach the portal API on
+      # the LAN. Keep it firewalled to trusted subnets.
+      - "0.0.0.0:${BACKEND_HOST_PORT:-8000}:8000"
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --reload
+      - --proxy-headers
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Celery worker - same image as the backend, different entrypoint.
+  # ---------------------------------------------------------------------------
+  celery-worker:
+    # Reuses the image built once by the `backend` service: building the same
+    # tag from several services in parallel causes BuildKit to fail with
+    # `image "dioresaconnect-backend:dev": already exists`.
+    image: dioresaconnect-backend:dev
+    container_name: dioresaconnect-celery-worker
+    restart: unless-stopped
+    init: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      freeradius:
+        condition: service_healthy
+    environment: *app-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./backend:/app
+    # One worker subscribes to every queue. Add `-Q` sharding when load grows.
+    # NOTE: `-A app...` must be two tokens; `-A=app...` makes Click treat the
+    # value as "=app..." and Celery fails with "No module named '=app'".
+    command:
+      - celery
+      - -A
+      - app.celery.celery:celery
+      - worker
+      - --loglevel=${LOG_LEVEL:-INFO}
+      - --queues=default,reports,vouchers,alerts
+      - --concurrency=${CELERY_CONCURRENCY:-2}
+      - --hostname=worker@%h
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.celery.celery:celery inspect ping --timeout 5 > /dev/null 2>&1
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Celery beat - scheduler for payments, RADIUS health, device health and
+  # HTML drift. It also waits for the database/AAA stack before scheduling.
+  # ---------------------------------------------------------------------------
+  celery-beat:
+    # Same image as `backend`; see the note on celery-worker above.
+    image: dioresaconnect-backend:dev
+    container_name: dioresaconnect-celery-beat
+    restart: unless-stopped
+    init: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      freeradius:
+        condition: service_healthy
+    environment: *app-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./backend:/app
+    command:
+      - celery
+      - -A
+      - app.celery.celery:celery
+      - beat
+      - --loglevel=${LOG_LEVEL:-INFO}
+      - --schedule=/tmp/celerybeat-schedule
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Frontend - Vite dev server with HMR.
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    image: dioresaconnect-frontend:dev
+    container_name: dioresaconnect-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      # Empty = same origin: the browser calls whatever host serves the SPA, and
+      # Vite proxies /api to the backend. Required behind the Cloudflare Tunnel.
+      FRONTEND_API_BASE_URL: ${FRONTEND_API_BASE_URL:-}
+      FRONTEND_API_PROXY_TARGET: http://backend:8000
+      # Extra Host headers the dev server accepts (comma separated). Vite
+      # enforces this list since 5.4.12; empty falls back to the built-in set.
+      FRONTEND_ALLOWED_HOSTS: ${FRONTEND_ALLOWED_HOSTS:-}
+      # Support number for the portal's floating "( Get Voucher )" chat button.
+      # Empty = the button is not rendered at all.
+      FRONTEND_WHATSAPP_NUMBER: ${FRONTEND_WHATSAPP_NUMBER:-}
+      # Country code applied to numbers typed in local form (0xxxxxxxxx).
+      FRONTEND_WHATSAPP_COUNTRY_CODE: ${FRONTEND_WHATSAPP_COUNTRY_CODE:-233}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./frontend:/app
+      # Keep the image's node_modules even though the host has (or lacks) one.
+      - /app/node_modules
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-5173}:5173"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5173/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # wg-easy - the WireGuard hub of the VPN context.
+  # Opt-in:  docker compose --profile vpn up -d
+  #
+  # HOST networking on purpose: wg0 then lives on the host, the host routes
+  # 10.100.0.0/24 into the tunnel and Docker's MASQUERADE rewrites the source
+  # to the hub address. Result: the backend, the workers AND FreeRADIUS can all
+  # reach a router at its tunnel IP (10.100.0.x) - exactly like a VPS where the
+  # hub is the gateway. No per-container route or capability is needed.
+  # ---------------------------------------------------------------------------
+  wg-easy:
+    image: ghcr.io/wg-easy/wg-easy:14
+    container_name: dioresaconnect-wg-easy
+    restart: unless-stopped
+    profiles: ["vpn"]
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      # Address the routers dial (public IP / DNS of this server).
+      WG_HOST: ${WG_HOST:-localhost}
+      # wg-easy v14 refuses a plaintext PASSWORD: this is its bcrypt hash.
+      # The backend still authenticates with the plaintext WG_HUB_PASSWORD.
+      PASSWORD_HASH: ${WG_HUB_PASSWORD_HASH:-}
+      WG_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
+      # wg-easy wants a wildcard pattern, not a CIDR.
+      WG_DEFAULT_ADDRESS: ${WG_DEFAULT_ADDRESS:-10.100.0.x}
+    volumes:
+      - wg_easy_data:/etc/wireguard
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # cloudflared - publishes the app on https://portal.kubifaconnect.com without
+  # opening a single inbound port. The connector dials out to Cloudflare, so the
+  # public hostname is reachable from anywhere, including hotspot clients.
+  #
+  # Ingress lives in the Cloudflare dashboard (remotely-managed tunnel):
+  #   portal.kubifaconnect.com  ->  http://frontend:5173
+  # The SPA then calls the API on the SAME origin, and Vite proxies /api to
+  # backend:8000 - no second hostname and no CORS needed.
+  # ---------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: dioresaconnect-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks: [dioresaconnect_net]
+    logging: *default-logging
+
+# -----------------------------------------------------------------------------
+# Named volumes (explicit names so `docker volume ls` is readable).
+# -----------------------------------------------------------------------------
+volumes:
+  mysql_data:
+    name: dioresaconnect_mysql_data
+  redis_data:
+    name: dioresaconnect_redis_data
+  freeradius_data:
+    name: dioresaconnect_freeradius_data
+  wg_easy_data:
+    name: dioresaconnect_wg_easy_data
+
+# -----------------------------------------------------------------------------
+# Shared bridge network - every service talks to every other by service name.
+# -----------------------------------------------------------------------------
+networks:
+  dioresaconnect_net:
+    name: dioresaconnect_net
+    driver: bridge

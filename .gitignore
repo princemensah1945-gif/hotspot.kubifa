@@ -1,0 +1,33 @@
+# --- Secrets / local environment ------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Local deployment overrides -------------------------------------------
+docker-compose.dokploy.yml
+
+# --- Tests must not be committed ------------------------------------------
+/test/
+/tests/
+tests/
+
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Node / frontend build output -----------------------------------------
+node_modules/
+dist/
+*.local
+
+# --- Editor / OS ------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+*.log
