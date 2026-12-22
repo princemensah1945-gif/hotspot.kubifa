@@ -477,6 +477,8 @@ class DeviceResponse(BaseModel):
     discovered_lan_ips: list[str]
     discovered_hotspot_addresses: list[str]
     discovered_services: list[dict[str, Any]]
+    discovered_hotspot_subnets: list[dict[str, Any]]
+    latency_ms: int | None
     created_at: datetime | None
     updated_at: datetime | None
 

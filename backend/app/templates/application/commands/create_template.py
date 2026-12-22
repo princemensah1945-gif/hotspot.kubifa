@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.shared.template_security import (
+    TemplateSecurityError,
+    validate_template_content,
+)
 from app.templates.application.dto import TemplateDTO
 from app.templates.domain.entities.template import Template
-from app.templates.domain.exceptions import TemplateNameTaken
+from app.templates.domain.exceptions import InvalidTemplate, TemplateNameTaken
 from app.templates.domain.repositories.template_repository import TemplateRepository
 
 
@@ -25,6 +29,10 @@ class CreateTemplateHandler:
         self._portal_base_url = portal_base_url
 
     def handle(self, command: CreateTemplateCommand) -> TemplateDTO:
+        try:
+            validate_template_content(command.content)
+        except TemplateSecurityError as exc:
+            raise InvalidTemplate(str(exc)) from exc
         template = Template(
             name=command.name,
             filename=command.filename,

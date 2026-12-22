@@ -13,13 +13,12 @@ import {
   ShieldCheck,
   WifiOff,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { ActionIconButton, TableActions } from '@/core/ui/actions'
 import { styles } from '@/core/global_theme/styles'
 import { StatusBadge, type StatusTone } from '@/core/ui/status'
 import { Table, type TableColumn } from '@/core/ui/table'
-import { formatRemaining, isExpired } from '@/sessions/utils/remaining'
 import type {
   LiveSession,
   SessionAction,
@@ -32,6 +31,16 @@ const STATE_TONES: Record<SessionState, StatusTone> = {
   CONNECTED: 'unknown',
   BYPASSED: 'active',
   BANNED: 'danger',
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const total = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours > 0) return `${hours}h${String(minutes).padStart(2, '0')}m`
+  if (minutes > 0) return `${minutes}m${String(seconds).padStart(2, '0')}s`
+  return `${seconds}s`
 }
 
 function formatBytes(value: number): string {
@@ -67,6 +76,17 @@ export function SessionTable({
   actions,
   notice,
 }: SessionTableProps) {
+  // Tick locally between polls so the usage countdown moves every second; the
+  // 10s poll resets this offset with the authoritative server value.
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    setTick(0)
+  }, [sessions])
+
   const columns: TableColumn<LiveSession>[] = [
     {
       key: 'device_user',
@@ -129,17 +149,17 @@ export function SessionTable({
       render: (session) => (
         <div className="min-w-[150px]">
           <p className={`m-0 font-mono ${styles.table.cellActive}`}>
-            {formatBytes(session.bytes_in + session.bytes_out)}
+            {formatBytes(session.total_bytes_in + session.total_bytes_out)}
           </p>
           <p className={`m-0 whitespace-nowrap font-mono text-[11px] ${styles.table.cellMuted}`}>
             {/* RouterOS bytes-in = received from the client (upload),
                 bytes-out = sent to the client (download). */}
             <span className="text-[var(--danger)]">
-              {formatBytes(session.bytes_in)}
+              {formatBytes(session.total_bytes_in)}
             </span>
             <span className="text-[var(--muted)]"> · </span>
             <span className="text-[var(--success)]">
-              {formatBytes(session.bytes_out)}
+              {formatBytes(session.total_bytes_out)}
             </span>
           </p>
         </div>
@@ -158,25 +178,90 @@ export function SessionTable({
     {
       key: 'plan',
       header: 'Plan/Remaining',
-      render: (session) => (
-        <div className="min-w-[170px]">
-          <p className={`m-0 whitespace-nowrap ${styles.table.cellActive}`}>
-            {session.plan_name ?? '—'}
+      render: (session) => {
+        const counting = session.state === 'ACTIVE' || session.state === 'IDLE'
+        const remaining =
+          session.remaining_seconds === null
+            ? null
+            : Math.max(
+                0,
+                session.remaining_seconds - (counting ? tick : 0),
+              )
+        return (
+          <div className="min-w-[170px]">
+            <p className={`m-0 whitespace-nowrap ${styles.table.cellActive}`}>
+              {session.plan_name ?? '—'}
+              <span
+                className={`ml-1 ${
+                  remaining === 0
+                    ? 'font-semibold text-[var(--danger)]'
+                    : styles.table.cellMuted
+                }`}
+              >
+                / {remaining === null ? '—' : formatCountdown(remaining)}
+              </span>
+            </p>
+            <p className={`m-0 whitespace-nowrap font-mono text-[11px] ${styles.table.cellMuted}`}>
+              {session.voucher_code ?? 'No voucher'}
+            </p>
+          </div>
+        )
+      },
+    },
+    {
+      key: 'hard_expiry',
+      header: 'Hard Expiry (Days)',
+      render: (session) => {
+        if (session.expiry_days === null) {
+          return <span className={styles.table.cellMuted}>-</span>
+        }
+        return (
+          <span className={`whitespace-nowrap ${styles.table.cellActive}`}>
+            {session.expiry_days} day{session.expiry_days === 1 ? '' : 's'}
+          </span>
+        )
+      },
+    },
+    {
+      key: 'fup',
+      header: 'Data Cap / FUP',
+      render: (session) => {
+        if (session.state === 'CONNECTED') {
+          return (
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className={styles.table.cellMuted}>-</span>
+              <span className={styles.table.cellMuted}>/</span>
+              <span className={styles.table.cellMuted}>-</span>
+            </div>
+          )
+        }
+        const hasCap = session.data_limit_gb !== null
+        const capLabel = hasCap
+          ? `${session.data_limit_gb} GB`
+          : 'Unlimited'
+        return (
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             <span
-              className={`ml-1 ${
-                isExpired(session.expires_at)
-                  ? 'font-semibold text-[var(--danger)]'
+              className={
+                hasCap
+                  ? styles.table.cellActive
                   : styles.table.cellMuted
-              }`}
+              }
             >
-              / {formatRemaining(session.expires_at)}
+              {capLabel}
             </span>
-          </p>
-          <p className={`m-0 whitespace-nowrap font-mono text-[11px] ${styles.table.cellMuted}`}>
-            {session.voucher_code ?? 'No voucher'}
-          </p>
-        </div>
-      ),
+            <span className={styles.table.cellMuted}>/</span>
+            {session.fup_enabled ? (
+              <StatusBadge
+                label={session.fup_throttled ? 'THROTTLED' : 'NORMAL'}
+                tone={session.fup_throttled ? 'danger' : 'active'}
+              />
+            ) : (
+              <span className={styles.table.cellMuted}>-</span>
+            )}
+          </div>
+        )
+      },
     },
     {
       key: 'actions',

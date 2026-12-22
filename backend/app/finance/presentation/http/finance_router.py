@@ -155,6 +155,11 @@ class TransactionResponse(BaseModel):
     paid_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
+    fulfillment_status: str
+    voucher_id: int | None = None
+    fulfilled_at: datetime | None = None
+    fulfillment_attempts: int = 0
+    last_fulfillment_error: str | None = None
 
 
 class TransactionListResponse(BaseModel):
@@ -472,6 +477,25 @@ def list_voucher_transactions(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get(
+    "/transactions/unfulfilled",
+    response_model=TransactionListResponse,
+    summary="SUCCESS transactions still awaiting voucher provisioning",
+)
+def list_unfulfilled_transactions(
+    limit: int = Query(default=100, ge=1, le=500),
+    repository: TransactionRepository = Depends(get_transaction_repository),
+) -> TransactionListResponse:
+    items = repository.unfulfilled_success(limit=limit)
+    page_result = TransactionPage(
+        items=[TransactionDTO.from_entity(item) for item in items],
+        total=len(items),
+        page=1,
+        page_size=limit,
+    )
+    return TransactionListResponse.model_validate(page_result)
 
 
 @router.get(

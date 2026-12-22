@@ -3,15 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo's Community Network</title>
-  <!--
-    Served by RouterOS on hotspot interception. It shows a small branded
-    splash (full name + a filling bar) while it builds the portal URL, then
-    hands the browser to the React portal, which is the real design.
-    Everything here is inline: the router may serve this before the client has
-    internet access, so no external font/script/image is allowed. The page is
-    always white - no dark-mode variant - so it looks identical on every phone.
-  -->
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}?mac=$(mac)" />
+  <title>{{BRAND_NAME}}</title>
+  <!-- Static interception page: never insert RouterOS variables into HTML. -->
   <style>
     * { box-sizing: border-box; }
     html { background: #ffffff; }
@@ -40,25 +38,6 @@
       line-height: 1.25;
       letter-spacing: -0.01em;
     }
-    .jcn-track {
-      position: relative;
-      height: 0.4rem;
-      margin: 1.6rem auto 0.9rem;
-      background: #eef2f0;
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .jcn-bar {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      width: 0;
-      border-radius: inherit;
-      background: linear-gradient(90deg, #0f9d58, #37c77e);
-      animation: jcn-fill 1.05s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-    }
-    @keyframes jcn-fill { to { width: 100%; } }
     .jcn-hint {
       margin: 0;
       font-size: 0.74rem;
@@ -67,61 +46,20 @@
       text-transform: uppercase;
       color: #6b7c76;
     }
-    .jcn-night {
-      margin: 0.9rem 0 0;
-      font-size: 0.72rem;
-      color: #93a29c;
+    .jcn-link {
+      display: inline-block;
+      margin-top: 0.9rem;
+      color: #0f766e;
+      font-size: 0.85rem;
+      font-weight: 700;
     }
   </style>
 </head>
 <body>
   <main class="jcn-splash" role="status" aria-live="polite">
-    <h1 class="jcn-brand">Jojo&rsquo;s Community Network</h1>
-    <div class="jcn-track" aria-hidden="true"><div class="jcn-bar"></div></div>
+    <h1 class="jcn-brand">{{BRAND_NAME}}</h1>
     <p class="jcn-hint">Taking you to the portal&hellip;</p>
+    <a class="jcn-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Continue to the portal</a>
   </main>
-
-  <div
-    id="kojo-redirect"
-    hidden
-    data-portal="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}"
-    data-login="$(link-login-only)"
-    data-dst="$(link-orig)"
-    data-mac="$(mac)"
-    data-error="$(error)"
-    data-username="$(username)"
-  ></div>
-
-  <noscript>
-    <p class="jcn-night">
-      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Continue to the portal</a>
-    </p>
-  </noscript>
-
-  <script>
-    (function () {
-      var data = document.getElementById('kojo-redirect').dataset;
-      var query = [];
-
-      function add(key, value) {
-        if (value) query.push(key + '=' + encodeURIComponent(value));
-      }
-
-      add('login', data.login);
-      add('dst', data.dst);
-      add('mac', data.mac);
-      add('error', data.error);
-      add('username', data.username);
-
-      var target =
-        data.portal + (query.length ? '?' + query.join('&') : '');
-
-      // Let the splash bar reach 100% before leaving the interception page;
-      // replace() keeps the router's page out of history.
-      window.setTimeout(function () {
-        window.location.replace(target);
-      }, 900);
-    })();
-  </script>
 </body>
 </html>

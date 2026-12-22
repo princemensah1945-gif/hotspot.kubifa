@@ -74,6 +74,7 @@ class PaymentGateway(Protocol):
         mac_address: str,
         phone: str | None,
         reference: str,
+        return_url: str | None = None,
     ) -> CheckoutSession: ...
 
     def parse_webhook(
@@ -96,6 +97,7 @@ class ExpressPayGateway:
         mac_address: str,
         phone: str | None,
         reference: str,
+        return_url: str | None = None,
     ) -> CheckoutSession:
         settings = self._settings
         if not (
@@ -111,21 +113,21 @@ class ExpressPayGateway:
         if origin.endswith("/api"):
             origin = origin[: -len("/api")]
 
-        email = f"{phone or 'customer'}@dioresaconnect.local".replace("+", "")
+        handle = (phone or "customer").replace("+", "")
         payload = {
             "merchant-id": settings.expresspay_merchant_id,
             "api-key": settings.expresspay_api_key,
-            "firstname": "Kojo",
-            "lastname": "Customer",
-            "email": email,
+            "firstname": "softenprise.hotspot.kubifa",
+            "lastname": "softenprise.hotspot.kubifa",
+            "email": f"{handle}@softenprise.hotspot.kubifa",
             "phonenumber": phone or "0000000000",
-            "username": email,
+            "username": f"{handle}@softenprise.hotspot.kubifa",
             "accountnumber": "001",
             "currency": currency,
             "amount": _amount(price_minor),
             "order-id": reference,
             "order-desc": plan_name,
-            "redirect-url": settings.expresspay_return_url,
+            "redirect-url": return_url or settings.expresspay_return_url,
         }
         # expressPay requires an HTTPS post-url; when running locally we omit
         # it and let the Celery reconciliation task Query the token instead.
@@ -152,6 +154,14 @@ class ExpressPayGateway:
     ) -> PaymentNotification:
         content_type = (_header(headers, "content-type") or "").lower()
         if "application/x-www-form-urlencoded" in content_type:
+            # ExpressPay's post-url form body carries no result and may be
+            # unsigned. It is only a hint; ProcessWebhook must query the
+            # provider using the transaction's stored token before marking
+            # anything SUCCESS. Still validate a signature if one is present.
+            if _header(headers, "x-expresspay-signature") or _header(
+                headers, "x-signature"
+            ):
+                self._verify_signature(raw_body, headers)
             return self._parse_form_post(raw_body)
 
         self._verify_signature(raw_body, headers)
@@ -196,11 +206,7 @@ class ExpressPayGateway:
         )
 
     def _parse_form_post(self, raw_body: bytes) -> PaymentNotification:
-        """expressPay's post-url sends `order-id` and `token` (STEP 4b).
-
-        The body carries no result: the merchant must Query the transaction
-        (STEP 4a) to learn whether it was approved.
-        """
+        """Parse the post-url form as an untrusted reference/token hint."""
         try:
             parsed = parse_qs(raw_body.decode("utf-8", errors="replace"))
         except Exception as exc:  # pragma: no cover - defensive
@@ -215,7 +221,7 @@ class ExpressPayGateway:
 
         return PaymentNotification(
             reference=reference,
-            successful=True,
+            successful=False,  # untrusted hint: requires query.php verification
             plan_id=None,
             mac_address=None,
             token=str(data.get("token") or "").strip() or None,

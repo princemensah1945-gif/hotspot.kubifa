@@ -12,7 +12,12 @@ from typing import Protocol
 
 
 class ReachabilityRepository(Protocol):
-    def mark_reachable(self, device_id: int, at: datetime) -> None:
+    def mark_reachable(
+        self,
+        device_id: int,
+        at: datetime,
+        latency_ms: int | None = None,
+    ) -> None:
         """Router answered: status ACTIVE, last_check = now."""
         ...
 

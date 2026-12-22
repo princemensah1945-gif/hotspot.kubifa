@@ -1,4 +1,4 @@
-"""Device Management bounded context (Kojo's Hotspot / KubifaHub).
+"""Device Management bounded context (hotspot.kubifa / KubifaHub).
 
 A device is one MikroTik router registered to a branch. It owns its API
 credentials, its RADIUS shared secret and the data the health gate discovers

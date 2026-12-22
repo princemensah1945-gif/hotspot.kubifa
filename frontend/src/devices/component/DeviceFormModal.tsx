@@ -49,7 +49,7 @@ const EMPTY_VALUES: FormValues = {
   host_ip: '',
   protocol: 'binary',
   api_port: DEFAULT_PORT.binary,
-  username: 'kojo_api',
+  username: 'hotspot.kubifa_api',
   password: '',
   capacity: '',
   nas_secret: '',

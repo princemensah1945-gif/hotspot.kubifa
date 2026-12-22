@@ -1,7 +1,7 @@
 [project]
-name = "kojo-backend"
+name = "hotspot.kubifa-backend"
 version = "0.1.0"
-description = "Kojo's Hotspot - environment scaffold (no business logic yet)"
+description = "hotspot.kubifa - environment scaffold (no business logic yet)"
 requires-python = ">=3.12"
 
 [tool.black]

@@ -1,4 +1,4 @@
-# Frontend (KOJO'X)
+# Frontend (hotspot.kubifa)
 
 React + TypeScript + [Vite](https://vitejs.dev), styled with Tailwind CSS.
 The admin auth flow (login, cookie session, route guards) is wired to

@@ -1,9 +1,9 @@
 # =============================================================================
-# Kojo's Hotspot - MySQL server defaults
-# Mounted at /etc/mysql/conf.d/kojo.cnf (read-only).
+# hotspot.kubifa - MySQL server defaults
+# Mounted at /etc/mysql/conf.d/hotspot.kubifa.cnf (read-only).
 # =============================================================================
 [mysqld]
-# InnoDB everywhere: RADIUS accounting writes and Kojo voucher redemption must
+# InnoDB everywhere: RADIUS accounting writes and hotspot.kubifa voucher redemption must
 # be transactional. MyISAM is not supported by this platform.
 default-storage-engine                = InnoDB
 character-set-server                  = utf8mb4

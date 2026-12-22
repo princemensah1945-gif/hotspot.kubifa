@@ -6,9 +6,9 @@ capacity and the plans sold there.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.branches.domain.exceptions import InvalidBranch
@@ -25,18 +25,38 @@ class Branch:
     name: str
     location: str
     timezone: str = "UTC"
+    # Legacy manual field (kept for DB compatibility); the UI/API now exposes
+    # the device-derived `hotspot_subnets` list instead.
+    subnet: str | None = None
+    # Auto-detected from the branch router's hotspot servers.
+    hotspot_subnets: list[str] = field(default_factory=list)
     # Populated by the device; None means "not known yet".
     device_ip: str | None = None
     max_clients: int | None = None
+    # Real WAN/backhaul capacity (Mbps). Used to validate plan speeds and to
+    # size the aggregate PCQ queue on the branch router.
+    upload_capacity_mbps: int | None = None
+    download_capacity_mbps: int | None = None
     device_status: str = "UNKNOWN"
     is_active: bool = True
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # Projection of the branch's FREE_TRIAL plan; not persisted on `branches`.
+    free_trial_status: str = "UNKNOWN"
+    free_trial_claims: int | None = None
+    free_trial_daily_cap: int | None = None
 
     def __post_init__(self) -> None:
         self.name = (self.name or "").strip()
+        raw_subnet = (self.subnet or "").strip()
+        self.subnet = raw_subnet or None
         self.location = (self.location or "").strip()
         self.timezone = (self.timezone or "UTC").strip()
+        self.hotspot_subnets = [
+            str(item).strip()
+            for item in (self.hotspot_subnets or [])
+            if str(item).strip()
+        ]
         self._validate()
 
     def _validate(self) -> None:
@@ -50,6 +70,14 @@ class Branch:
             raise InvalidBranch("Location is required.")
         if self.max_clients is not None and self.max_clients < 0:
             raise InvalidBranch("Capacity cannot be negative.")
+        for label, value in (
+            ("Upload", self.upload_capacity_mbps),
+            ("Download", self.download_capacity_mbps),
+        ):
+            if value is not None and not 1 <= int(value) <= 100_000:
+                raise InvalidBranch(
+                    f"{label} capacity must be between 1 and 100,000 Mbps."
+                )
         if self.device_status not in _DEVICE_STATUSES:
             raise InvalidBranch(
                 "Device status must be ACTIVE, INACTIVE, UNREACHABLE or UNKNOWN."
@@ -59,6 +87,19 @@ class Branch:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise InvalidBranch(f"Unknown timezone {self.timezone!r}.") from exc
+
+        if self.subnet is not None:
+            try:
+                network = ip_network(self.subnet, strict=False)
+            except ValueError as exc:
+                raise InvalidBranch(
+                    "Subnet must be a valid IPv4 CIDR (e.g. 192.168.88.0/24)."
+                ) from exc
+            if network.version != 4:
+                raise InvalidBranch(
+                    "Subnet must be a valid IPv4 CIDR (e.g. 192.168.88.0/24)."
+                )
+            self.subnet = str(network)
 
         if self.device_ip is not None:
             try:

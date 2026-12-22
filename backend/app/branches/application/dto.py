@@ -14,8 +14,11 @@ class BranchDTO:
     name: str
     location: str
     timezone: str
+    hotspot_subnets: list[str]
     device_ip: str | None
     max_clients: int | None
+    upload_capacity_mbps: int | None
+    download_capacity_mbps: int | None
     device_status: str
     is_active: bool
     created_at: datetime | None
@@ -24,6 +27,9 @@ class BranchDTO:
     # from the sessions snapshot. 0 for write responses, which never touch a
     # router.
     active_sessions: int = 0
+    free_trial_status: str = "UNKNOWN"
+    free_trial_claims: int | None = None
+    free_trial_daily_cap: int | None = None
 
     @classmethod
     def from_entity(cls, branch: Branch) -> "BranchDTO":
@@ -34,12 +40,18 @@ class BranchDTO:
             name=branch.name,
             location=branch.location,
             timezone=branch.timezone,
+            hotspot_subnets=list(branch.hotspot_subnets),
             device_ip=branch.device_ip,
             max_clients=branch.max_clients,
+            upload_capacity_mbps=branch.upload_capacity_mbps,
+            download_capacity_mbps=branch.download_capacity_mbps,
             device_status=branch.device_status,
             is_active=branch.is_active,
             created_at=branch.created_at,
             updated_at=branch.updated_at,
+            free_trial_status=branch.free_trial_status,
+            free_trial_claims=branch.free_trial_claims,
+            free_trial_daily_cap=branch.free_trial_daily_cap,
         )
 
 

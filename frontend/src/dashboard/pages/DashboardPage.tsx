@@ -38,6 +38,15 @@ const SEVERITY_TEXT: Record<string, string> = {
   INFO: 'text-[var(--muted)]',
 }
 
+const BANNER_TONES = {
+  success:
+    'border-[color-mix(in_srgb,var(--success)_25%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,white)] text-[color-mix(in_srgb,var(--success)_85%,black)]',
+  warning:
+    'border-[color-mix(in_srgb,var(--pending)_16%,white)] bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
+  danger:
+    'border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,white)] text-[color-mix(in_srgb,var(--danger)_85%,black)]',
+} as const
+
 function money(value: number): string {
   return `GHS ${value.toFixed(2)}`
 }
@@ -99,6 +108,21 @@ export function DashboardPage() {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [])
+
+  const bannerTone = useMemo(() => {
+    if (!summary) return 'warning' as const
+    if (summary.critical_alerts > 0) return 'danger' as const
+    if (summary.warning_alerts > 0) return 'warning' as const
+    const deviceParts: string[] = summary.devices_online.split('/')
+    if (
+      deviceParts.length === 2 &&
+      Number(deviceParts[0]) === Number(deviceParts[1]) &&
+      Number(deviceParts[1]) > 0
+    ) {
+      return 'success' as const
+    }
+    return 'warning' as const
+  }, [summary])
 
   const updatedLabel = useMemo(() => {
     if (!lastUpdated) return '—'
@@ -261,18 +285,16 @@ export function DashboardPage() {
         </p>
       ) : null}
 
-      <div className="flex items-start gap-3 rounded-2xl border border-[color-mix(in_srgb,var(--pending)_16%,white)] bg-[color-mix(in_srgb,var(--pending)_10%,white)] px-5 py-4">
-        {/* <AlertTriangle
-          className="h-5 w-5 shrink-0 text-[var(--pending)]"
-          aria-hidden="true"
-        /> */}
-        <p className="m-0 text-sm font-medium text-[color-mix(in_srgb,var(--pending)_85%,black)]">
+      <div
+        className={`flex items-start gap-3 rounded-2xl border px-5 py-4 ${BANNER_TONES[bannerTone]}`}
+      >
+        <p className="m-0 text-sm font-medium">
           {summary?.banner_alert ??
             'No warnings. 0/0 devices online. 0 users connected.'}
         </p>
       </div>
 
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
         <StatCard
           label="Revenue Today"
           value={money(summary?.revenue_today ?? 0)}
@@ -302,6 +324,11 @@ export function DashboardPage() {
           label="Capacity"
           value={summary?.capacity ?? '0/0 Users'}
           hint="Connected / router capacity"
+        />
+        <StatCard
+          label="Free Trials"
+          value={`${summary?.free_trial_claims ?? 0}/${summary?.free_trial_daily_cap ?? 0}`}
+          hint="Claims / Daily Trial Cap"
         />
       </section>
 

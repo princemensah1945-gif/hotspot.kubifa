@@ -1,5 +1,5 @@
 # =============================================================================
-# FreeRADIUS image for Kojo's Hotspot - configuration baked in.
+# FreeRADIUS image for hotspot.kubifa - configuration baked in.
 #
 # Development uses the stock image + bind mounts (hot config reload);
 # production builds this image so docker-compose.prod.yml needs zero bind
@@ -9,9 +9,9 @@
 # =============================================================================
 FROM freeradius/freeradius-server:3.2.10
 
-LABEL org.opencontainers.image.title="kojo-radius" \
-      org.opencontainers.image.description="Kojo's Hotspot FreeRADIUS 3 (SQL-backed)" \
-      org.opencontainers.image.vendor="Kojo's Hotspot"
+LABEL org.opencontainers.image.title="hotspot.kubifa-radius" \
+      org.opencontainers.image.description="hotspot.kubifa FreeRADIUS 3 (SQL-backed)" \
+      org.opencontainers.image.vendor="hotspot.kubifa"
 
 # Clients (NAS) + SQL module + virtual servers.
 COPY clients.conf /etc/freeradius/clients.conf

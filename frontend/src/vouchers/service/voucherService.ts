@@ -5,7 +5,12 @@
 import { ApiError, apiFetch } from '@/core/api/client'
 import { apiUrl } from '@/core/api/config'
 
-export type VoucherStatus = 'UNUSED' | 'LOCKED' | 'USED' | 'VOID'
+export type VoucherStatus =
+  | 'UNUSED'
+  | 'LOCKED'
+  | 'USED'
+  | 'VOID'
+  | 'EXPIRED'
 
 export interface Voucher {
   id: number
@@ -31,6 +36,7 @@ export interface VoucherSummary {
   locked: number
   used: number
   void: number
+  expired: number
 }
 
 export interface VoucherListResponse {

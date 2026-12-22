@@ -1,8 +1,4 @@
-"""Read model for the customer session page (`vouchers` + `radacct`).
-
-Two small, index-friendly queries instead of a join: the voucher row carries the
-plan snapshot, the accounting row carries what the customer actually consumed.
-"""
+"""Read model for the customer session page (`vouchers` + summed `radacct`)."""
 
 from __future__ import annotations
 
@@ -15,35 +11,38 @@ from app.core.db import get_engine
 
 _VOUCHER_SQL = text(
     """
-    SELECT v.branch_id,
+    SELECT v.id,
+           v.branch_id,
            v.code,
            v.hidden_username,
+           v.radius_username,
            v.billing_cycle,
            v.duration,
            v.max_devices,
            v.used_at,
            v.expires_at,
-           v.status
+           v.trial_expires_at,
+           v.deactivated_at,
+           v.status,
+           v.mac_address,
+           v.plan_type
       FROM vouchers v
-     WHERE v.mac_address = :mac
-       AND v.status IN ('USED', 'LOCKED')
-     ORDER BY (v.used_at IS NULL), v.used_at DESC, v.id DESC
+     WHERE v.id = :voucher_id
      LIMIT 1
     """
 )
 
 _ACCOUNTING_SQL = text(
     """
-    SELECT r.acctsessiontime,
-           r.acctinputoctets,
-           r.acctoutputoctets,
-           r.acctstarttime,
-           r.acctstoptime,
-           r.framedipaddress
+    SELECT COALESCE(SUM(r.acctsessiontime), 0) AS acctsessiontime,
+           COALESCE(SUM(r.acctinputoctets), 0) AS acctinputoctets,
+           COALESCE(SUM(r.acctoutputoctets), 0) AS acctoutputoctets,
+           MIN(r.acctstarttime) AS acctstarttime,
+           MAX(r.acctstoptime) AS acctstoptime,
+           MAX(r.framedipaddress) AS framedipaddress
       FROM radacct r
      WHERE r.username = :username
-     ORDER BY r.radacctid DESC
-     LIMIT 1
+       AND r.acctstoptime IS NOT NULL
     """
 )
 
@@ -56,20 +55,19 @@ class SqlAlchemyCustomerSessionReader:
     def engine(self) -> Engine:
         return self._engine or get_engine()
 
-    def read(self, mac_address: str) -> dict[str, Any] | None:
+    def read(self, voucher_id: int) -> dict[str, Any] | None:
         with self.engine.connect() as connection:
             voucher = (
-                connection.execute(_VOUCHER_SQL, {"mac": mac_address})
+                connection.execute(_VOUCHER_SQL, {"voucher_id": voucher_id})
                 .mappings()
                 .first()
             )
             if voucher is None:
                 return None
 
+            username = voucher["radius_username"] or voucher["hidden_username"]
             acct = (
-                connection.execute(
-                    _ACCOUNTING_SQL, {"username": voucher["hidden_username"]}
-                )
+                connection.execute(_ACCOUNTING_SQL, {"username": username})
                 .mappings()
                 .first()
             )

@@ -13,11 +13,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.finance.application.events import (
-    PaymentSucceededEvent,
-    PaymentSucceededPublisher,
+from app.finance.application.commands.process_webhook import (
+    fulfill_transaction,
+    validate_payment_verification,
 )
-from app.finance.domain.entities.transaction import Transaction
+from app.finance.application.events import PaymentSucceededPublisher
+from app.finance.domain.exceptions import InvalidWebhookPayload
 from app.finance.domain.repositories.transaction_repository import (
     TransactionRepository,
 )
@@ -63,39 +64,34 @@ class ReconcilePending:
         confirmed = 0
         failed = 0
         for transaction in pending:
-            verification = self._gateway.verify_payment(
-                transaction.express_pay_token or ""
+            try:
+                verification = self._gateway.verify_payment(
+                    transaction.express_pay_token or ""
+                )
+                if verification.status == "failed":
+                    transaction.mark_failed()
+                    self._repository.update(transaction)
+                    failed += 1
+                    continue
+                if verification.status != "paid":
+                    continue
+                validate_payment_verification(transaction, verification)
+            except InvalidWebhookPayload:
+                logger.exception(
+                    "ExpressPay verification mismatch for %s",
+                    transaction.express_pay_ref,
+                )
+                continue
+
+            transaction.mark_success(paid_at=now)
+            self._repository.update(transaction)
+            fulfill_transaction(
+                transaction=transaction,
+                publisher=self._publisher,
+                repository=self._repository,
             )
-            if verification.status == "paid":
-                self._confirm(transaction, now)
-                confirmed += 1
-            elif verification.status == "failed":
-                transaction.mark_failed()
-                self._repository.update(transaction)
-                failed += 1
-            # "pending": leave it for the next run.
+            confirmed += 1
 
         return ReconcilePendingResult(
             checked=len(pending), confirmed=confirmed, failed=failed
         )
-
-    def _confirm(self, transaction: Transaction, now: datetime) -> None:
-        transaction.mark_success(paid_at=now)
-        self._repository.update(transaction)
-        if transaction.id is None or not transaction.plan_id or not transaction.mac_address:
-            return
-        event = PaymentSucceededEvent(
-            transaction_id=transaction.id,
-            reference=transaction.express_pay_ref,
-            mac_address=transaction.mac_address,
-            plan_id=transaction.plan_id,
-            amount_minor=transaction.amount.amount_minor,
-            phone=transaction.phone,
-        )
-        try:
-            self._publisher.publish(event)
-        except Exception:
-            logger.exception(
-                "Reconciled payment %s but provisioning failed",
-                transaction.express_pay_ref,
-            )

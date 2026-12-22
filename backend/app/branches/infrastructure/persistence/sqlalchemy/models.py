@@ -35,11 +35,17 @@ class BranchModel(Base):
     timezone: Mapped[str] = mapped_column(
         String(64), nullable=False, default="UTC", server_default=text("'UTC'")
     )
+    # Hotspot/branch IPv4 CIDR (e.g. 192.168.88.0/24). The first 20 usable
+    # hosts after the gateway are reserved for infrastructure hardware.
+    subnet: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # MikroTik/NAS address used by the RADIUS client definition.
     # NULL until a device reports it.
     device_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
     # Client limit reported by the device; NULL means not known yet.
     max_clients: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Real WAN/backhaul capacity in Mbps (used for plan validation + PCQ).
+    upload_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    download_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # ACTIVE / INACTIVE / UNKNOWN - derived from device connectivity.
     device_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'")

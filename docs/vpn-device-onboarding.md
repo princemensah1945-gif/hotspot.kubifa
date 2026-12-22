@@ -77,10 +77,10 @@ longer knows — that is the classic “waited 30s, still Never”.
    when pasting) and would silently remove nothing:
 
 ```
-:foreach p in=[/interface/wireguard/peers/find where comment="kojo-vpn"] do={ /interface/wireguard/peers/remove $p }
+:foreach p in=[/interface/wireguard/peers/find where comment="hotspot.kubifa-vpn"] do={ /interface/wireguard/peers/remove $p }
 :foreach p in=[/interface/wireguard/peers/find where interface="wg-cloud"] do={ /interface/wireguard/peers/remove $p }
 :foreach a in=[/ip/address/find where interface="wg-cloud"] do={ /ip/address/remove $a }
-:foreach r in=[/ip/firewall/filter/find where comment="kojo-vpn"] do={ /ip/firewall/filter/remove $r }
+:foreach r in=[/ip/firewall/filter/find where comment="hotspot.kubifa-vpn"] do={ /ip/firewall/filter/remove $r }
 :foreach i in=[/interface/wireguard/find where name="wg-cloud"] do={ /interface/wireguard/remove $i }
 ```
 
@@ -90,9 +90,9 @@ longer knows — that is the classic “waited 30s, still Never”.
 /interface/wireguard/add name=wg-cloud listen-port=13231 private-key="…"
 /interface/wireguard/peers/add interface=wg-cloud public-key="<hub>" endpoint-address=<VPS> \
     endpoint-port=51820 allowed-address=10.100.0.0/24 persistent-keepalive=25s \
-    preshared-key="…" comment=kojo-vpn
+    preshared-key="…" comment=hotspot.kubifa-vpn
 /ip/address/add address=10.100.0.17/24 interface=wg-cloud
-/ip/firewall/filter/add chain=forward action=accept in-interface=wg-cloud comment=kojo-vpn
+/ip/firewall/filter/add chain=forward action=accept in-interface=wg-cloud comment=hotspot.kubifa-vpn
 ```
 
 3. Verify — the public key must match the one shown in the dialog:
@@ -104,7 +104,7 @@ longer knows — that is the classic “waited 30s, still Never”.
 ```
 
 The script is **self-cleaning**: it deletes an existing `wg-cloud` (and its
-addresses + `kojo-vpn` firewall rules) before adding the new one, so pasting it
+addresses + `hotspot.kubifa-vpn` firewall rules) before adding the new one, so pasting it
 again always converges on the keys shown in the dialog. Other platforms: switch
 to the **wg-quick** tab for a `.conf` file.
 
@@ -190,7 +190,7 @@ POST /api/v1/vpn/peers
 | Status stays `UNKNOWN`, handshake "Never" | Router never dialled: check `endpoint-address`/port, UDP 51820 open, PSK copied exactly |
 | Handshake "Never" although the router shows the peer | **Stale `wg-cloud`**: the interface still holds an OLD private key, so the hub sees a public key it does not know and drops every packet. See below |
 | Handshake ok, API fails | API user missing `address=10.100.0.0/24`, or the firewall rule for `wg-cloud` was skipped |
-| Router says **"RADIUS server is not responding"** after a voucher is accepted | FreeRADIUS refuses the router as an *unknown client* (silence = timeout). `read_clients = yes` loads the `nas` table only at startup, so a device registered later is unknown until a reload. Fixed by the `kojo_vpn_routers` client (10.100.0.0/24) in `radius/clients.conf`. Verify with `docker compose exec freeradius tail /var/log/freeradius/radius.log` — it must not show `Ignoring request … from unknown client 10.100.0.x` |
+| Router says **"RADIUS server is not responding"** after a voucher is accepted | FreeRADIUS refuses the router as an *unknown client* (silence = timeout). `read_clients = yes` loads the `nas` table only at startup, so a device registered later is unknown until a reload. Fixed by the `hotspot.kubifa_vpn_routers` client (10.100.0.0/24) in `radius/clients.conf`. Verify with `docker compose exec freeradius tail /var/log/freeradius/radius.log` — it must not show `Ignoring request … from unknown client 10.100.0.x` |
 | Bind → "No device is registered on 10.100.0.17" | Step 4 skipped, or the host IP was typed differently (`10.100.0.17` ≠ `10.100.0.017`) |
 | Bind → "… already bound to another device" | Tunnel is already attached; remove the duplicate instead of re-binding |
 | Create → "Set WG_HUB_PUBLIC_KEY and WG_HUB_ENDPOINT_HOST" | Env not filled — the script would be unusable |
@@ -237,10 +237,10 @@ Confirm it in one command:
 Fix — paste the script again (it now cleans up first), or by hand:
 
 ```
-:foreach p in=[/interface/wireguard/peers/find where comment="kojo-vpn"] do={ /interface/wireguard/peers/remove $p }
+:foreach p in=[/interface/wireguard/peers/find where comment="hotspot.kubifa-vpn"] do={ /interface/wireguard/peers/remove $p }
 :foreach p in=[/interface/wireguard/peers/find where interface="wg-cloud"] do={ /interface/wireguard/peers/remove $p }
 :foreach a in=[/ip/address/find where interface="wg-cloud"] do={ /ip/address/remove $a }
-:foreach r in=[/ip/firewall/filter/find where comment="kojo-vpn"] do={ /ip/firewall/filter/remove $r }
+:foreach r in=[/ip/firewall/filter/find where comment="hotspot.kubifa-vpn"] do={ /ip/firewall/filter/remove $r }
 :foreach i in=[/interface/wireguard/find where name="wg-cloud"] do={ /interface/wireguard/remove $i }
 ```
 

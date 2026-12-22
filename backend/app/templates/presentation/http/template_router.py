@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime
 
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
+from app.admin.models import AdminUser
 from app.core.config import get_settings
 from app.devices.domain.repositories.device_repository import DeviceRepository
 from app.devices.infrastructure.network.file_transfer import FileTransferFactoryImpl
@@ -50,11 +52,13 @@ from app.templates.application.queries.list_templates import (
     GetTemplateQuery,
     ListTemplatesHandler,
 )
+from app.templates.domain.exceptions import TemplateForbidden
 from app.templates.domain.repositories.template_repository import TemplateRepository
 from app.templates.infrastructure.persistence.sqlalchemy.template_repo import (
     SqlAlchemyTemplateRepository,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/templates", tags=["templates"])
 
 
@@ -65,11 +69,33 @@ def portal_base_url() -> str:
     `PORTAL_BASE_URL` from the environment is authoritative (requirement), with
     the typed settings value as a fallback for tests.
     """
-    return (os.getenv("PORTAL_BASE_URL") or get_settings().portal_base_url).strip()
+    from app.shared.template_security import (
+        TemplateSecurityError,
+        validate_portal_base_url,
+    )
+    from app.templates.domain.exceptions import InvalidTemplate
+
+    raw = (os.getenv("PORTAL_BASE_URL") or get_settings().portal_base_url).strip()
+    try:
+        return validate_portal_base_url(
+            raw, allow_local_http=not get_settings().is_production
+        )
+    except TemplateSecurityError as exc:
+        raise InvalidTemplate(str(exc)) from exc
 
 
 def get_template_repository(session: Session = Depends(get_db)) -> TemplateRepository:
     return SqlAlchemyTemplateRepository(session)
+
+
+def get_template_editor(
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminUser:
+    """Restrict template edits to the configured trusted-admin allowlist."""
+    allowed = get_settings().template_editor_email_list
+    if allowed and admin.email.lower() not in allowed:
+        raise TemplateForbidden()
+    return admin
 
 
 def get_device_repository(session: Session = Depends(get_db)) -> DeviceRepository:
@@ -231,74 +257,101 @@ def get_template(
     "",
     response_model=TemplateResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(get_current_admin)],
     summary="Create a custom hotspot template",
 )
 def create_template(
     payload: CreateTemplateRequest,
     handler: CreateTemplateHandler = Depends(get_create_handler),
+    admin: AdminUser = Depends(get_template_editor),
 ) -> TemplateResponse:
-    return _template_response(
-        handler.handle(
-            CreateTemplateCommand(
-                name=payload.name,
-                filename=payload.filename,
-                content=payload.content,
-            )
+    dto = handler.handle(
+        CreateTemplateCommand(
+            name=payload.name,
+            filename=payload.filename,
+            content=payload.content,
         )
     )
+    logger.info(
+        "template_audit action=create admin_id=%s admin_email=%s template_id=%s filename=%s hash=%s",
+        admin.id,
+        admin.email,
+        dto.id,
+        dto.filename,
+        dto.hash,
+    )
+    return _template_response(dto)
 
 
 @router.put(
     "/{template_id}",
     response_model=TemplateResponse,
-    dependencies=[Depends(get_current_admin)],
     summary="Edit a hotspot template",
 )
 def update_template(
     template_id: int,
     payload: UpdateTemplateRequest,
     handler: UpdateTemplateHandler = Depends(get_update_handler),
+    admin: AdminUser = Depends(get_template_editor),
 ) -> TemplateResponse:
-    return _template_response(
-        handler.handle(
-            UpdateTemplateCommand(
-                template_id=template_id,
-                name=payload.name,
-                content=payload.content,
-            )
+    dto = handler.handle(
+        UpdateTemplateCommand(
+            template_id=template_id,
+            name=payload.name,
+            content=payload.content,
         )
     )
+    logger.info(
+        "template_audit action=update admin_id=%s admin_email=%s template_id=%s filename=%s hash=%s",
+        admin.id,
+        admin.email,
+        dto.id,
+        dto.filename,
+        dto.hash,
+    )
+    return _template_response(dto)
 
 
 @router.delete(
     "/{template_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(get_current_admin)],
     summary="Delete a custom hotspot template (defaults return 403)",
 )
 def delete_template(
     template_id: int,
     handler: DeleteTemplateHandler = Depends(get_delete_handler),
+    admin: AdminUser = Depends(get_template_editor),
 ):
     handler.handle(DeleteTemplateCommand(template_id=template_id))
+    logger.info(
+        "template_audit action=delete admin_id=%s admin_email=%s template_id=%s",
+        admin.id,
+        admin.email,
+        template_id,
+    )
 
 
 @router.post(
     "/{template_id}/apply",
     response_model=ApplyResultResponse,
-    dependencies=[Depends(get_current_admin)],
     summary="Inject PORTAL_BASE_URL and push to the selected ACTIVE devices",
 )
 def apply_template(
     template_id: int,
     payload: ApplyTemplateRequest,
     handler: ApplyTemplateToDeviceHandler = Depends(get_apply_handler),
+    admin: AdminUser = Depends(get_template_editor),
 ) -> ApplyResultResponse:
-    return _apply_response(
-        handler.handle(
-            ApplyTemplateToDeviceCommand(
-                template_id=template_id, device_ids=payload.device_ids
-            )
+    dto = handler.handle(
+        ApplyTemplateToDeviceCommand(
+            template_id=template_id, device_ids=payload.device_ids
         )
     )
+    logger.info(
+        "template_audit action=apply admin_id=%s admin_email=%s template_id=%s devices=%s applied=%s",
+        admin.id,
+        admin.email,
+        template_id,
+        payload.device_ids,
+        dto.applied,
+    )
+    return _apply_response(dto)

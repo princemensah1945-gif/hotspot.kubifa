@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import bindparam, delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.sessions.domain.entities.live_session import normalise_mac
@@ -69,6 +69,12 @@ class SqlAlchemySessionRepository(SessionRepository):
                 vouchers.c.status,
                 vouchers.c.used_at,
                 vouchers.c.expires_at,
+                vouchers.c.duration,
+                vouchers.c.billing_cycle,
+                vouchers.c.expiry_days,
+                vouchers.c.data_limit_gb,
+                vouchers.c.fup_enabled,
+                vouchers.c.fup_throttled_at,
                 plans.c.name,
             )
             .select_from(
@@ -78,6 +84,33 @@ class SqlAlchemySessionRepository(SessionRepository):
             .order_by(vouchers.c.used_at.desc())
         )
         rows = self._session.execute(statement).all()
+
+        usernames = {str(row.hidden_username) for row in rows}
+        used_by_username: dict[str, tuple[int, int, int]] = {}
+        if usernames:
+            used_rows = self._session.execute(
+                text(
+                    """
+                    SELECT username,
+                           COALESCE(SUM(acctsessiontime), 0) AS used_seconds,
+                           COALESCE(SUM(acctinputoctets), 0) AS used_bytes_in,
+                           COALESCE(SUM(acctoutputoctets), 0) AS used_bytes_out
+                      FROM radacct
+                     WHERE username IN :usernames
+                       AND acctstoptime IS NOT NULL
+                     GROUP BY username
+                    """
+                ).bindparams(bindparam("usernames", expanding=True)),
+                {"usernames": sorted(usernames)},
+            ).all()
+            used_by_username = {
+                str(row.username): (
+                    int(row.used_seconds or 0),
+                    int(row.used_bytes_in or 0),
+                    int(row.used_bytes_out or 0),
+                )
+                for row in used_rows
+            }
 
         lookups: dict[str, VoucherLookup] = {}
         for row in rows:
@@ -95,5 +128,34 @@ class SqlAlchemySessionRepository(SessionRepository):
                 status=str(row.status),
                 used_at=row.used_at,
                 expires_at=row.expires_at,
+                duration=(
+                    int(row.duration) if row.duration is not None else None
+                ),
+                billing_cycle=(
+                    str(row.billing_cycle)
+                    if row.billing_cycle is not None
+                    else None
+                ),
+                expiry_days=(
+                    int(row.expiry_days)
+                    if row.expiry_days is not None
+                    else None
+                ),
+                used_seconds=used_by_username.get(
+                    str(row.hidden_username), (0, 0, 0)
+                )[0],
+                used_bytes_in=used_by_username.get(
+                    str(row.hidden_username), (0, 0, 0)
+                )[1],
+                used_bytes_out=used_by_username.get(
+                    str(row.hidden_username), (0, 0, 0)
+                )[2],
+                data_limit_gb=(
+                    int(row.data_limit_gb)
+                    if row.data_limit_gb is not None
+                    else None
+                ),
+                fup_enabled=bool(row.fup_enabled),
+                fup_throttled_at=row.fup_throttled_at,
             )
         return lookups

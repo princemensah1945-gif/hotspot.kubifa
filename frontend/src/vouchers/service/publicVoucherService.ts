@@ -11,9 +11,23 @@
 
 import { ApiError, apiFetch } from '@/core/api/client'
 
+export interface PortalContextRequest {
+  branch_id: number
+  mac_address: string
+}
+
+export interface PortalContextResponse {
+  portal_token: string
+  branch_id: number
+  mac_address: string
+  expires_in: number
+}
+
 export interface RedeemRequest {
   voucher_code: string
-  mac_address: string
+  portal_token: string
+  /** Only needed by free-trial plans; voucher-card redemption omits it. */
+  phone?: string
 }
 
 export interface RedeemResponse {
@@ -21,10 +35,43 @@ export interface RedeemResponse {
   plan_id: number
   status: string
   expires_at: string | null
+  handoff_token: string | null
   message: string
 }
 
+export interface HandoffRequest {
+  voucher_code: string
+  handoff_token: string
+}
+
+export interface HandoffResponse {
+  username: string
+  password: string
+  router_login_url: string | null
+}
+
+export interface PaymentStatusResponse {
+  status: 'pending' | 'paid' | 'failed' | string
+  voucher_code: string | null
+  expires_at: string | null
+  handoff_token: string | null
+  message: string | null
+}
+
 export const publicVoucherService = {
+  portalContext(
+    input: PortalContextRequest,
+    signal?: AbortSignal,
+  ): Promise<PortalContextResponse> {
+    return apiFetch<PortalContextResponse>('/public/portal/context', {
+      method: 'POST',
+      body: input,
+      signal,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
   redeem(input: RedeemRequest): Promise<RedeemResponse> {
     return apiFetch<RedeemResponse>('/public/redeem', {
       method: 'POST',
@@ -32,6 +79,30 @@ export const publicVoucherService = {
       authRetry: false,
       notifyUnauthorized: false,
     })
+  },
+
+  handoff(input: HandoffRequest): Promise<HandoffResponse> {
+    return apiFetch<HandoffResponse>('/public/handoff', {
+      method: 'POST',
+      body: input,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  paymentStatus(
+    paymentRef: string,
+    paymentToken: string,
+    signal?: AbortSignal,
+  ): Promise<PaymentStatusResponse> {
+    const query = new URLSearchParams({
+      payment_ref: paymentRef,
+      payment_token: paymentToken,
+    })
+    return apiFetch<PaymentStatusResponse>(
+      `/public/payment/status?${query.toString()}`,
+      { signal, authRetry: false, notifyUnauthorized: false },
+    )
   },
 }
 

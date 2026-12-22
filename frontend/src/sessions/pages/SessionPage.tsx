@@ -55,9 +55,13 @@ export function SessionPage() {
       <h1 id="session-heading" className={`m-0 ${styles.text.h2}`}>
         {session?.status === 'EXPIRED'
           ? 'Your session has ended'
-          : session?.status === 'NOT_FOUND'
-            ? 'No active session'
-            : 'You are connected'}
+          : session?.status === 'HIDDEN'
+            ? 'Your free trial has ended'
+            : session?.status === 'NOT_FOUND'
+              ? 'No active session'
+              : session?.status === 'DISCONNECTED'
+                ? 'You are disconnected'
+                : 'You are connected'}
       </h1>
 
       <div className="mt-6 grid gap-5 md:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -85,12 +89,26 @@ export function SessionPage() {
                 Go to the portal
               </Link>
             </>
+          ) : session.status === 'HIDDEN' ? (
+            <>
+              <p className="m-0 text-sm text-[var(--muted)]">
+                This trial is no longer available. Choose a paid bundle to stay
+                online.
+              </p>
+              <Link to={portalPath} className={styles.button.primary}>
+                View paid bundles
+              </Link>
+            </>
           ) : (
             <>
               <div className="flex items-start justify-between gap-3">
                 <p className="m-0 inline-flex items-center gap-2 text-sm font-semibold text-[var(--accent)]">
                   <Wifi className="h-4 w-4" aria-hidden="true" />
-                  {session.status === 'ACTIVE' ? 'Online' : 'Disconnected'}
+                  {session.status === 'ACTIVE'
+                    ? 'Online'
+                    : session.status === 'EXPIRED'
+                      ? 'Expired'
+                      : 'Disconnected'}
                 </p>
                 {session.voucher_code ? (
                   <span className="shrink-0 font-mono text-[11px] text-[var(--muted)]">

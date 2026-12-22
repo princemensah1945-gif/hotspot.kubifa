@@ -12,6 +12,10 @@ import logging
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.shared.persistence.base import session_scope
+from app.shared.template_security import (
+    TemplateSecurityError,
+    validate_template_content,
+)
 from app.templates.infrastructure.file_system.template_loader import (
     TemplateFileLoader,
 )
@@ -31,10 +35,24 @@ def ensure_templates_seeded(loader: TemplateFileLoader | None = None) -> int:
         with session_scope() as session:
             repository = SqlAlchemyTemplateRepository(session)
             for template in source.load_defaults():
-                if repository.get_by_filename(template.filename) is not None:
+                existing = repository.get_by_filename(template.filename)
+                if existing is None:
+                    repository.save(template)
+                    created += 1
                     continue
-                repository.save(template)
-                created += 1
+                try:
+                    validate_template_content(existing.content)
+                except TemplateSecurityError:
+                    # Replace legacy vulnerable shipped templates (raw
+                    # RouterOS $(...) placeholders, scripts, etc.) with the
+                    # current static defaults. Admin-edited safe templates are
+                    # preserved.
+                    existing.replace_content(template.content)
+                    repository.save(existing)
+                    logger.warning(
+                        "Upgraded unsafe default template %s",
+                        existing.filename,
+                    )
     except SQLAlchemyError:
         logger.warning(
             "Template seed skipped: hotspot_templates is not queryable yet; "

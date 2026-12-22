@@ -1,5 +1,5 @@
 # =============================================================================
-# Kojo's Hotspot backend image
+# hotspot.kubifa backend image
 #
 # Multi-stage:
 #   builder     -> resolves dependencies into /opt/venv (never shipped as root)
@@ -44,17 +44,17 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --gid 10001 kojo \
- && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash kojo
+ && groupadd --gid 10001 hotspotkubifa \
+ && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash hotspotkubifa
 
 COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
-COPY --chown=kojo:kojo pyproject.toml alembic.ini ./
-COPY --chown=kojo:kojo app ./app
-COPY --chown=kojo:kojo alembic ./alembic
+COPY --chown=hotspotkubifa:hotspotkubifa pyproject.toml alembic.ini ./
+COPY --chown=hotspotkubifa:hotspotkubifa app ./app
+COPY --chown=hotspotkubifa:hotspotkubifa alembic ./alembic
 
-USER kojo
+USER hotspotkubifa
 EXPOSE 8000
 
 # --------------------------------------------------------------------- dev ---

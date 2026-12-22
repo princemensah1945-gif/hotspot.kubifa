@@ -1,5 +1,9 @@
+import { useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
+
 import { styles } from '@/core/global_theme/styles'
 import { NoPlansNotice } from '@/plans/component/NoPlansNotice'
+import { readPendingPayment } from '@/plans/service/paymentReturn'
 import { VoucherCard } from '@/plans/component/VoucherCard'
 
 interface AccessBundle {
@@ -20,6 +24,17 @@ function formatPrice(priceMinor: number): string {
 }
 
 export function HomePage() {
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    const pending = readPendingPayment()
+    if (!pending) return
+    navigate(
+      `/b/${pending.branchId}/pay/${pending.reference}/${pending.paymentToken}`,
+      { replace: true },
+    )
+  }, [navigate])
+
   return (
     <section aria-labelledby="bundles-heading">
       <h1 id="bundles-heading" className={`m-0 ${styles.text.h2}`}>

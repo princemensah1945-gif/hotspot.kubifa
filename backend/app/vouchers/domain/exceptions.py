@@ -59,6 +59,14 @@ class VoucherExpired(VoucherError):
         super().__init__(message)
 
 
+class VoucherDataExhausted(VoucherError):
+    """The voucher's data cap has been fully used."""
+
+    code = "voucher_data_exhausted"
+    http_status = 409
+    default_message = "This voucher's data cap has been used up."
+
+
 class VoucherLocked(VoucherError):
     code = "voucher_locked"
     http_status = 409
@@ -84,6 +92,38 @@ class VoucherNotVoidable(VoucherError):
     code = "voucher_not_voidable"
     http_status = 409
     default_message = "Only unused or currently locked vouchers can be voided."
+
+
+class TrialAlreadyClaimed(VoucherError):
+    code = "trial_already_claimed"
+    http_status = 409
+    default_message = (
+        "This free trial has already been claimed with this phone or device."
+    )
+
+
+class TrialPhoneRequired(VoucherError):
+    code = "trial_phone_required"
+    http_status = 422
+    default_message = "A valid phone number is required to redeem this voucher."
+
+
+class TrialPhoneNotVerified(VoucherError):
+    code = "trial_phone_not_verified"
+    http_status = 403
+    default_message = "Verify the phone number with the SMS OTP before claiming the free trial."
+
+
+class TrialDeviceNotVerified(VoucherError):
+    code = "trial_device_not_verified"
+    http_status = 403
+    default_message = "This device could not be verified on the branch hotspot router."
+
+
+class TrialDailyCapReached(VoucherError):
+    code = "trial_daily_cap_reached"
+    http_status = 429
+    default_message = "The daily free-trial limit for this branch has been reached."
 
 
 class NoVoucherAvailable(VoucherError):

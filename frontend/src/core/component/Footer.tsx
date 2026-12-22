@@ -1,3 +1,5 @@
+import { BRAND_NAME } from '@/core/branding'
+
 interface FooterProps {
   /** Admin shell: fill the available column instead of a centred max width. */
   fullWidth?: boolean
@@ -12,12 +14,21 @@ export function Footer({ fullWidth = false }: FooterProps) {
           fullWidth ? '' : 'mx-auto max-w-7xl'
         }`}
       >
-        <p className="m-0">© 2026 Jojo&rsquo;s Community Network. All Rights Reserved.</p>
+        <p className="m-0">© 2026 {BRAND_NAME}. All Rights Reserved.</p>
         <p className="m-0">
-          Website by{' '}
-          <span className="font-semibold text-[var(--accent)]">
-            Jojo&rsquo;s Community Network
-          </span>
+          <a
+            href="https://softenprise.com/"
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center gap-1.5 transition hover:text-[var(--accent)]"
+          >
+            <span>Product of</span>
+            <img
+              src="/softenprise-logo.png"
+              alt="Softenprise"
+              className="h-4 w-4 shrink-0"
+            />
+          </a>
         </p>
       </div>
     </footer>

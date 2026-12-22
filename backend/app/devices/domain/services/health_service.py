@@ -25,13 +25,14 @@ from __future__ import annotations
 import socket
 from dataclasses import dataclass, field
 from datetime import datetime
-from ipaddress import ip_address
+from ipaddress import IPv4Network, ip_address, ip_network
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.devices.domain.entities.device import (
     ACTIVE,
     RADIUS_MISMATCH,
     RADIUS_MISSING,
+    RADIUS_PENDING,
     RADIUS_REGISTERED,
     UNREACHABLE,
     Device,
@@ -122,6 +123,11 @@ class HealthReport:
     def hotspot_addresses(self) -> list[str]:
         hop = self.step(STEP_HOTSPOT_DISCOVERY)
         return list(hop.data.get("addresses") or []) if hop else []
+
+    @property
+    def hotspot_subnets(self) -> list[dict[str, str]]:
+        hop = self.step(STEP_HOTSPOT_DISCOVERY)
+        return list(hop.data.get("subnets") or []) if hop else []
 
     @property
     def services(self) -> list[dict[str, Any]]:
@@ -302,20 +308,20 @@ class HealthService:
             return (
                 False,
                 "No hotspot server is configured on this router, so it cannot "
-                "serve Kojo vouchers yet.",
-                {"addresses": [], "servers": []},
+                "serve hotspot.kubifa vouchers yet.",
+                {"addresses": [], "servers": [], "subnets": []},
             )
-
-        # RouterOS' `/ip/hotspot` menu lists hotspot *servers*, and a server row
-        # has no `address` property. Its address is the one bound to its
-        # `interface`; when that has none, fall back to the first address of the
-        # server's `address-pool` so the hotspot is still counted.
-        interface_addresses = self._interface_addresses(adapter)
+        interface_addresses, interface_networks = self._interface_address_details(
+            adapter
+        )
         pool_addresses = self._pool_addresses(adapter)
 
         addresses: list[str] = []
         servers: list[dict[str, Any]] = []
+        subnets: list[dict[str, str]] = []
+        seen_subnets: set[str] = set()
         for row in rows:
+            server_name = str(row.get("name") or "").strip()
             server_interface = str(row.get("interface") or "").strip()
             address_pool = str(row.get("address-pool") or "").strip()
             address = (
@@ -327,42 +333,94 @@ class HealthService:
                 addresses.append(address)
             servers.append(
                 {
-                    "name": str(row.get("name") or ""),
+                    "name": server_name,
                     "address": address or None,
                     "interface": server_interface or None,
                     "profile": str(row.get("profile") or "") or None,
                 }
             )
 
+            network_info = self._match_interface_network(
+                interface_networks.get(server_interface, []), address
+            )
+            if network_info is not None:
+                subnet, gateway = network_info
+                if subnet not in seen_subnets:
+                    seen_subnets.add(subnet)
+                    subnets.append(
+                        {
+                            "subnet": subnet,
+                            "gateway": gateway,
+                            "interface": server_interface,
+                            "server_name": server_name,
+                        }
+                    )
         if not addresses:
             return (
                 False,
                 "A hotspot server is configured but neither its interface nor "
                 "its address pool exposes an address.",
-                {"addresses": [], "servers": servers},
+                {"addresses": [], "servers": servers, "subnets": subnets},
             )
+        detail = f"Advertised hotspot address(es): {', '.join(addresses)}."
+        if subnets:
+            detail += " Subnets: " + ", ".join(item["subnet"] for item in subnets) + "."
         return (
             True,
-            f"Advertised hotspot address(es): {', '.join(addresses)}.",
-            {"addresses": addresses, "servers": servers},
+            detail,
+            {"addresses": addresses, "servers": servers, "subnets": subnets},
         )
 
     @staticmethod
-    def _interface_addresses(adapter: "MikroTikPort") -> dict[str, str]:
-        """First enabled address per interface, keyed by interface name."""
-        mapping: dict[str, str] = {}
+    def _interface_address_details(
+        adapter: "MikroTikPort",
+    ) -> tuple[dict[str, str], dict[str, list[tuple[str, str]]]]:
+        """First enabled address plus CIDR networks per interface."""
+        addresses: dict[str, str] = {}
+        networks: dict[str, list[tuple[str, str]]] = {}
         try:
             rows = adapter.list_ip_addresses()
         except DeviceError:
-            return mapping
+            return addresses, networks
         for row in rows:
             if _is_disabled(row):
                 continue
             name = str(row.get("interface") or "").strip()
-            address = _host_part(row.get("address"))
-            if name and address and name not in mapping:
-                mapping[name] = address
-        return mapping
+            host = _host_part(row.get("address"))
+            if not name or not host:
+                continue
+            addresses.setdefault(name, host)
+            raw = str(row.get("address") or "").strip()
+            if not raw:
+                continue
+            try:
+                network = ip_network(raw, strict=False)
+            except ValueError:
+                continue
+            if isinstance(network, IPv4Network):
+                gateway = host or str(network.network_address + 1)
+                networks.setdefault(name, []).append((str(network), gateway))
+        return addresses, networks
+
+    @staticmethod
+    def _match_interface_network(
+        networks: list[tuple[str, str]], address: str
+    ) -> tuple[str, str] | None:
+        if not networks:
+            return None
+        if address:
+            try:
+                parsed = ip_address(address)
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                for subnet, gateway in networks:
+                    try:
+                        if parsed in ip_network(subnet, strict=False):
+                            return subnet, gateway
+                    except ValueError:
+                        continue
+        return networks[0]
 
     @staticmethod
     def _pool_addresses(adapter: "MikroTikPort") -> dict[str, str]:
@@ -380,6 +438,21 @@ class HealthService:
         return mapping
 
     def _radius_check(self, device: Device) -> StepOutcome:
+        # Test-connection probes unsaved credentials: there cannot be a `nas`
+        # row yet because the device does not exist. Creation writes the row
+        # immediately after a successful dry-run, so treat this as pending.
+        if device.id is None:
+            return (
+                True,
+                "NAS row will be registered when this device is saved.",
+                {
+                    "nasname": device.nas_address,
+                    "radius_status": RADIUS_PENDING,
+                    "secret_matches": False,
+                    "pending": True,
+                },
+            )
+
         for candidate in device.radius_candidates:
             nas = self._nas_repository.find(candidate)
             if nas is None:

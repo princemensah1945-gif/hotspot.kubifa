@@ -8,7 +8,12 @@
 
 import { ApiError, apiFetch } from '@/core/api/client'
 
-export type CustomerSessionStatus = 'ACTIVE' | 'EXPIRED' | 'NOT_FOUND'
+export type CustomerSessionStatus =
+  | 'ACTIVE'
+  | 'DISCONNECTED'
+  | 'EXPIRED'
+  | 'HIDDEN'
+  | 'NOT_FOUND'
 
 export interface CustomerSession {
   status: CustomerSessionStatus
@@ -25,6 +30,7 @@ export interface CustomerSession {
   bytes_in: number
   bytes_out: number
   client_ip: string | null
+  live: boolean
 }
 
 export interface LogoutResponse {

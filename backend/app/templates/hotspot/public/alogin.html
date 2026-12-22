@@ -3,49 +3,321 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo&rsquo;s Community Network</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <title>{{BRAND_NAME}} - Connected</title>
+  <!--
+    Post-login balance page.
+
+    This page intentionally does NOT auto-redirect to the original destination
+    or /status. Mobile CNA popups can close themselves as soon as the OS sees
+    internet access, so keeping this confirmation visible lets the customer
+    save/bookmark the balance page and reopen it later.
+  -->
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --text: #101828;
+      --muted: #667085;
+      --border: #e4e7ec;
+      --accent: #0f766e;
+      --accent-strong: #115e59;
+      --accent-soft: #ecfdf5;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 20px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        Helvetica, Arial, sans-serif;
+      line-height: 1.5;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 480px;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      background: var(--card);
+      box-shadow: 0 18px 45px rgba(16, 24, 40, 0.08);
+      padding: 24px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 999px;
+      padding: 4px 10px;
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+
+    h1 {
+      margin: 14px 0 6px;
+      font-size: 26px;
+      line-height: 1.2;
+    }
+
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .details {
+      margin: 0;
+      display: grid;
+      gap: 0;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .detail-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .detail-row:last-child {
+      border-bottom: 0;
+    }
+
+    .detail-row dt {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .detail-row dd {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      text-align: right;
+      word-break: break-word;
+    }
+
+    .detail-row.secondary dd {
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .actions {
+      display: grid;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      text-align: center;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-strong);
+    }
+
+    .btn-secondary {
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+      color: var(--accent-strong);
+    }
+
+    .install {
+      margin-top: 20px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #f9fafb;
+      padding: 16px;
+    }
+
+    .install h2 {
+      margin: 0 0 6px;
+      font-size: 14px;
+    }
+
+    .install p {
+      margin: 0 0 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .install ul {
+      margin: 0 0 12px;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .install li {
+      margin-bottom: 4px;
+    }
+
+    .copy-button {
+      width: 100%;
+      min-height: 38px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .copy-button:hover {
+      border-color: var(--accent);
+      color: var(--accent-strong);
+    }
+
+    .copy-note {
+      display: block;
+      min-height: 16px;
+      margin-top: 6px;
+      color: var(--accent-strong);
+      font-size: 11px;
+      text-align: center;
+    }
+
+    .noscript {
+      margin-top: 16px;
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .noscript a {
+      color: var(--accent-strong);
+    }
+
+    @media (min-width: 640px) {
+      body {
+        padding: 40px 20px;
+      }
+
+      .card {
+        padding: 28px;
+      }
+    }
+  </style>
 </head>
-<!--
-  "After login" (alogin) shim - a handoff, not a page.
-
-  RouterOS serves this only when a successful login carries no usable `dst`
-  (the normal flow returns the voucher form's `dst` straight to the portal, so
-  this file is never shown). It used to print the router's own counters, which
-  duplicated the portal in a second styling and still left the customer without
-  their plan balance, so it now forwards to the same React session page as
-  `status.html`.
-
-  CNA note: iOS/Android captive popups close themselves as soon as internet is
-  granted, and no HTML can prevent that. Reopening the portal (or /status)
-  later lands on this same session page.
--->
 <body>
-  <div
-    id="kojo-login-done"
-    data-portal="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session"
-    data-mac="$(mac)"
-    data-username="$(username)"
-  ></div>
+  <main class="card" id="session-page">
+    <span class="status-pill">
+      <span class="status-dot" aria-hidden="true"></span>
+      Connected
+    </span>
 
-  <noscript>
-    <p>
-      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session">Open the portal</a>
+    <h1>You&rsquo;re online</h1>
+    <p class="subtitle">
+      Your session is active. Save this balance page to your home screen so you
+      can check your remaining data and time anytime.
     </p>
-  </noscript>
 
-  <script>
-    (function () {
-      var data = document.getElementById('kojo-login-done').dataset;
-      var query = [];
+    <dl class="details">
+      <div class="detail-row">
+        <dt>Status</dt>
+        <dd>Online</dd>
+      </div>
+      <div class="detail-row">
+        <dt>Live usage</dt>
+        <dd>Open the portal to view</dd>
+      </div>
+    </dl>
 
-      if (data.mac) query.push('mac=' + encodeURIComponent(data.mac));
+    <div class="actions">
+      <a
+        id="status-link"
+        class="btn btn-primary"
+        href="{{PORTAL_BASE_URL}}/status"
+        target="_blank"
+        rel="noopener"
+      >
+        Open / Refresh Live Balance
+      </a>
+      <a
+        id="portal-link"
+        class="btn btn-secondary"
+        href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}"
+      >
+        Buy Another Package
+      </a>
+    </div>
 
-      var target = data.portal + (query.length ? '?' + query.join('&') : '');
+    <section class="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install App / Save Balance Page</h2>
+      <p>Keep your balance page one tap away:</p>
+      <ul>
+        <li>
+          <strong>Android:</strong> browser menu &rarr; <em>Add to Home screen</em>
+          / <em>Install app</em>.
+        </li>
+        <li>
+          <strong>iPhone / iPad:</strong> <em>Share</em> &rarr;
+          <em>Add to Home Screen</em>.
+        </li>
+        <li><strong>Or bookmark</strong> this page in your browser.</li>
+      </ul>
+      <p class="copy-note">
+        Bookmark this page or open the portal to check your live balance.
+      </p>
+    </section>
 
-      // replace(): the router's page must not stay in history, so "back"
-      // returns to the site the customer was browsing.
-      window.location.replace(target);
-    })();
-  </script>
+    <noscript>
+      <p class="noscript">
+        <a href="{{PORTAL_BASE_URL}}/status">Open live balance</a>
+        &middot;
+        <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Open portal</a>
+      </p>
+    </noscript>
+  </main>
 </body>
 </html>

@@ -1,10 +1,11 @@
 import { LoginForm } from '@/auth/component/LoginForm'
+import { BrandName } from '@/core/component/BrandName'
 import { AuthLayout } from '@/core/layout/auth_layout/AuthLayout'
 
 export function LoginPage() {
   return (
     <AuthLayout
-      title="Jojo's Community Network"
+      title={<BrandName />}
       subtitle="Sign in to the hotspot"
     >
       <LoginForm />

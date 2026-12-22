@@ -35,3 +35,72 @@
     background-color: var(--bg-main);
   }
 }
+
+/* Frosted-glass auth card over the tower background. */
+.auth-card-glass {
+  background-color: color-mix(in srgb, #ffffff 10%, transparent);
+  border-color: color-mix(in srgb, #ffffff 20%, transparent);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+
+.auth-card-glass input {
+  color: #ffffff;
+  border-color: color-mix(in srgb, #ffffff 25%, transparent);
+}
+
+.auth-card-glass input::placeholder {
+  color: color-mix(in srgb, #ffffff 45%, transparent);
+}
+
+.auth-card-glass label,
+.auth-card-glass h1 + p {
+  color: color-mix(in srgb, #ffffff 75%, transparent);
+}
+
+.auth-card-glass h1 > span > span:first-child {
+  color: #ffffff;
+}
+
+.auth-card-glass button[type='button'] {
+  color: color-mix(in srgb, #ffffff 70%, transparent);
+}
+
+.auth-card-glass button[type='button']:hover {
+  color: var(--accent);
+}
+
+/* Infrastructure topology connections */
+.topology-edge {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.topology-edge-online {
+  stroke: var(--success);
+  stroke-dasharray: 8 8;
+  animation: topology-flow 1s linear infinite;
+}
+
+.topology-edge-offline {
+  stroke: var(--danger);
+}
+
+.topology-edge-unknown {
+  stroke: var(--pending);
+  stroke-dasharray: 4 6;
+}
+
+@keyframes topology-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topology-edge-online {
+    animation: none;
+  }
+}

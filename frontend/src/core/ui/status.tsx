@@ -15,7 +15,7 @@ const STATUS_TONES: Record<StatusTone, string> = {
 }
 
 const STATUS_BASE =
-  'inline-flex items-center rounded-full px-2.5 py-1 text-[10px] xl:text-[11px] font-semibold uppercase tracking-[0.06em]'
+  'inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] xl:text-[11px] font-semibold uppercase tracking-[0.06em]'
 
 export interface StatusBadgeProps {
   label: string

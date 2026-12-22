@@ -85,6 +85,7 @@ class VoucherResponse(BaseModel):
     used_at: datetime | None
     voided_at: datetime | None
     expires_at: datetime | None
+    expiry_days: int = 30
     created_at: datetime | None
 
 
@@ -96,6 +97,7 @@ class VoucherSummaryResponse(BaseModel):
     locked: int
     used: int
     void: int
+    expired: int
 
 
 class VoucherListResponse(BaseModel):
@@ -188,6 +190,7 @@ def list_vouchers(
             locked=counts["LOCKED"],
             used=counts["USED"],
             void=counts["VOID"],
+            expired=counts["EXPIRED"],
         ),
     )
 

@@ -333,8 +333,13 @@ class SessionService:
         raise SessionNotFound()
 
     def _candidate_devices(self, device_id: int | None) -> list[Device]:
+        # Never search every router in the fleet for a MAC: callers must name
+        # the router they observed the session on. This blocks global
+        # cross-branch kicks by MAC alone.
         if device_id is None:
-            return self._active_devices()
+            raise SessionNotFound(
+                "A specific router device_id is required for session actions."
+            )
         device = self._devices.get(device_id)
         if device is None:
             raise SessionNotFound("That router is not registered.")
@@ -429,6 +434,20 @@ class SessionService:
         sessions: list[LiveSession] = []
         for mac, draft in drafts.items():
             lookup = lookups.get(mac)
+            allowance = _allowance_seconds(
+                lookup.duration if lookup else None,
+                lookup.billing_cycle if lookup else None,
+            )
+            used_seconds = (lookup.used_seconds if lookup else 0) or 0
+            total_bytes_in = (lookup.used_bytes_in if lookup else 0) or 0
+            total_bytes_out = (lookup.used_bytes_out if lookup else 0) or 0
+            if draft.state in (ACTIVE, IDLE):
+                used_seconds += _duration_seconds(_text(draft.connected)) or 0
+                total_bytes_in += max(0, draft.bytes_in)
+                total_bytes_out += max(0, draft.bytes_out)
+            remaining = (
+                max(0, allowance - used_seconds) if allowance else None
+            )
             sessions.append(
                 LiveSession(
                     mac=mac,
@@ -449,6 +468,20 @@ class SessionService:
                     expires_at=lookup.expires_at if lookup else None,
                     active_id=draft.active_id,
                     binding_id=draft.binding_id,
+                    duration=lookup.duration if lookup else None,
+                    billing_cycle=lookup.billing_cycle if lookup else None,
+                    expiry_days=lookup.expiry_days if lookup else None,
+                    allowance_seconds=allowance,
+                    remaining_seconds=remaining,
+                    total_bytes_in=total_bytes_in,
+                    total_bytes_out=total_bytes_out,
+                    data_limit_gb=(
+                        lookup.data_limit_gb if lookup else None
+                    ),
+                    fup_enabled=lookup.fup_enabled if lookup else False,
+                    fup_throttled_at=(
+                        lookup.fup_throttled_at if lookup else None
+                    ),
                 )
             )
         sessions.sort(key=lambda item: item.sort_key)
@@ -495,6 +528,15 @@ def _summarise(
         banned=banned,
         overloaded_routers=overloaded,
     )
+
+
+def _allowance_seconds(
+    duration: int | None, billing_cycle: str | None
+) -> int | None:
+    if not duration:
+        return None
+    unit = 1 if str(billing_cycle or "HOURS").upper() == "HOURS" else 24
+    return int(duration) * unit * 3600
 
 
 def _find(sessions: Sequence[LiveSession], mac: str) -> LiveSession | None:

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Kojo's Hotspot - acceptance verification (criteria b, c, e, f, g)
+# hotspot.kubifa - acceptance verification (criteria b, c, e, f, g)
 #
 #   (a) every service healthy   -> make up  (then this script re-checks)
 #   (b) backend /health -> 200 with db+redis+broker
 #   (c) RADIUS authenticates a radcheck user
 #   (d) Celery task round-trip  (printed as a one-liner; needs a worker)
-#   (e) Kojo tables + FKs present in MySQL
+#   (e) hotspot.kubifa tables + FKs present in MySQL
 #   (f) no secret committed
 #   (g) production compose has no bind mounts
 #
@@ -23,20 +23,20 @@ fail() { printf 'FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 echo "=============================================================="
 echo " (a) container health"
 echo "=============================================================="
-if ./infra/scripts/wait-for-healthy.sh 60 > /tmp/kojo-health.txt 2>&1; then
+if ./infra/scripts/wait-for-healthy.sh 60 > /tmp/hotspot.kubifa-health.txt 2>&1; then
     pass "(a) all services healthy"
 else
-    fail "(a) some services are not healthy (see /tmp/kojo-health.txt)"
+    fail "(a) some services are not healthy (see /tmp/hotspot.kubifa-health.txt)"
 fi
-cat /tmp/kojo-health.txt
+cat /tmp/hotspot.kubifa-health.txt
 
 echo
 echo "=============================================================="
 echo " (b) backend /health"
 echo "=============================================================="
-code="$(curl -s -o /tmp/kojo-health.json -w '%{http_code}' http://127.0.0.1:8000/health || true)"
-cat /tmp/kojo-health.json 2>/dev/null; echo
-if [ "$code" = "200" ] && grep -q '"status":"ok"' /tmp/kojo-health.json 2>/dev/null; then
+code="$(curl -s -o /tmp/hotspot.kubifa-health.json -w '%{http_code}' http://127.0.0.1:8000/health || true)"
+cat /tmp/hotspot.kubifa-health.json 2>/dev/null; echo
+if [ "$code" = "200" ] && grep -q '"status":"ok"' /tmp/hotspot.kubifa-health.json 2>/dev/null; then
     pass "(b) /health returned 200 with status=ok"
 else
     fail "(b) /health returned ${code:-no-response}"
@@ -47,7 +47,7 @@ echo "=============================================================="
 echo " (c) RADIUS authentication from radcheck"
 echo "=============================================================="
 if ./infra/scripts/verify-radius-auth.sh; then
-    pass "(c) Access-Accept for kojotest"
+    pass "(c) Access-Accept for hotspot.kubifatest"
 else
     fail "(c) FreeRADIUS rejected the test user"
 fi
@@ -69,9 +69,9 @@ fi
 
 echo
 echo "=============================================================="
-echo " (e) Kojo extension tables + foreign keys"
+echo " (e) hotspot.kubifa extension tables + foreign keys"
 echo "=============================================================="
-docker compose logs mysql 2>/dev/null | grep -A 12 "Kojo extension tables created" || true
+docker compose logs mysql 2>/dev/null | grep -A 12 "hotspot.kubifa extension tables created" || true
 fk_count="$(docker compose exec -T mysql sh -c '
     mysql --user="$MYSQL_USER" --password="$MYSQL_PASSWORD" "$MYSQL_DATABASE" --skip-column-names -e "
       SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE

@@ -1,12 +1,12 @@
 #!/bin/bash
 # =============================================================================
-# 03-kojo-roles.sh  |  Kojo's Hotspot (KOJO'X)
+# 03-hotspot.kubifa-roles.sh  |  hotspot.kubifa
 #
 # Two unprivileged MySQL accounts. The application NEVER connects as root.
 #
 #   ${MYSQL_USER}      backend / Celery / Alembic
 #                      read/write on the whole shared schema (it owns both the
-#                      Kojo tables and the RADIUS tables, because voucher
+#                      hotspot.kubifa tables and the RADIUS tables, because voucher
 #                      redemption writes radcheck/radreply/radacct in the same
 #                      transaction)
 #
@@ -17,30 +17,30 @@
 #
 # PASSWORDS ARE NOT IN THIS FILE.
 # This file creates both accounts with no password; the next init script
-# (04-kojo-role-passwords.sh) sets them from the container environment
+# (04-hotspot.kubifa-role-passwords.sh) sets them from the container environment
 # (MYSQL_PASSWORD / RADIUS_DB_PASSWORD). Between the two steps MySQL is still
 # running in the entrypoint's temporary server with --skip-networking, so the
 # passwordless accounts are never reachable over TCP.
 #
 # WHY A SHELL SCRIPT:
 # Table-level GRANTs must name the schema, and the schema comes from
-# MYSQL_DATABASE. The previous .sql version hard-coded `kojo`, so first boot
+# MYSQL_DATABASE. The previous .sql version hard-coded `hotspot.kubifa`, so first boot
 # aborted with:
-#     ERROR 1146 (42S02) at line 45: Table 'kojo.radcheck' doesn't exist
+#     ERROR 1146 (42S02) at line 45: Table 'hotspot.kubifa.radcheck' doesn't exist
 # whenever the database was named anything else. Substituting the environment
 # keeps this file correct for any MYSQL_DATABASE.
 #
 # NOTE: the MySQL entrypoint SOURCES non-executable .sh files into its own
-# shell (like 04-kojo-role-passwords.sh), so this file must not change shell
+# shell (like 04-hotspot.kubifa-role-passwords.sh), so this file must not change shell
 # options and must not call `exit`. Everything lives in a function instead.
 # =============================================================================
 
-__kojo_define_roles() {
-	local db_name="${MYSQL_DATABASE:-kojo}"
-	local app_user="${MYSQL_USER:-kojo_app}"
+__hotspot_kubifa_define_roles() {
+	local db_name="${MYSQL_DATABASE:-hotspot.kubifa}"
+	local app_user="${MYSQL_USER:-hotspot.kubifa_app}"
 	local radius_user="${RADIUS_DB_USER:-radius}"
 
-	echo ">> 03-kojo-roles.sh: defining roles for schema \`${db_name}\`"
+	echo ">> 03-hotspot.kubifa-roles.sh: defining roles for schema \`${db_name}\`"
 
 	{
 		# 1. Application account -------------------------------------------------
@@ -65,10 +65,10 @@ __kojo_define_roles() {
 		done
 
 		# 3. Report (visible in `docker compose logs mysql`) ----------------------
-		printf "SELECT '03-kojo-roles.sh: roles defined' AS event;\n"
+		printf "SELECT '03-hotspot.kubifa-roles.sh: roles defined' AS event;\n"
 		printf "SELECT GRANTEE AS role_name, GROUP_CONCAT(DISTINCT PRIVILEGE_TYPE ORDER BY PRIVILEGE_TYPE) AS privileges FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = '%s' GROUP BY GRANTEE ORDER BY role_name;\n" \
 			"${db_name}"
 	} | mysql --protocol=socket --user=root --password="${MYSQL_ROOT_PASSWORD}"
 }
 
-__kojo_define_roles
+__hotspot_kubifa_define_roles

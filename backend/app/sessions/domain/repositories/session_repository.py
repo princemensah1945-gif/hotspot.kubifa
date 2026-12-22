@@ -28,6 +28,22 @@ class VoucherLookup:
     used_at: datetime | None
     #: End of the paid window (voucher `expires_at`), used for the countdown.
     expires_at: datetime | None = None
+    #: Plan snapshot: usage duration and cycle (e.g. 12 HOURS).
+    duration: int | None = None
+    billing_cycle: str | None = None
+    #: Plan snapshot: calendar-day hard expiry.
+    expiry_days: int | None = None
+    #: Accounting seconds consumed by completed sessions for this username.
+    used_seconds: int = 0
+    #: Octets consumed by completed sessions (in = upload, out = download).
+    used_bytes_in: int = 0
+    used_bytes_out: int = 0
+    #: Plan snapshot: data cap in GB (null = unlimited).
+    data_limit_gb: int | None = None
+    #: Plan snapshot: FUP configured on the voucher.
+    fup_enabled: bool = False
+    #: Set when the FUP sweep throttled this voucher's RADIUS speeds.
+    fup_throttled_at: datetime | None = None
 
 
 class SessionRepository(Protocol):

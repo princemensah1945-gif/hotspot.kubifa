@@ -1,7 +1,7 @@
-# FreeRADIUS layer (KOJO'X)
+# FreeRADIUS layer (hotspot.kubifa)
 
 FreeRADIUS 3 runs in its own container and talks to **the same MySQL database
-as the backend** (`MYSQL_DATABASE`, default `kojo`). This is the shared-database
+as the backend** (`MYSQL_DATABASE`, default `hotspot.kubifa`). This is the shared-database
 pattern that makes voucher redemption + RADIUS writes transactional.
 
 ## What is mounted where
@@ -29,7 +29,7 @@ unmodified from the pinned image `freeradius/freeradius-server:3.2.10`.
   config files use `$ENV{VAR}`; `${env:VAR}` is unlang xlat syntax and fails
   to parse in `radiusd.conf`.)
 * `RADIUS_DB_USER` / `RADIUS_DB_PASSWORD` likewise come from the environment.
-  That account can read/write the RADIUS tables only (never the Kojo business
+  That account can read/write the RADIUS tables only (never the hotspot.kubifa business
   tables, never root).
 * In production, inject these from Docker secrets or a vault rather than a
   plain `.env` file. See `docker-compose.prod.yml`.
@@ -42,7 +42,7 @@ unmodified from the pinned image `freeradius/freeradius-server:3.2.10`.
 docker compose exec freeradius sh -c 'printf "Message-Authenticator = 0x00\n" | radclient -x -r 1 -t 3 127.0.0.1:18121 status "$RADIUS_SHARED_SECRET"'
 
 # Authenticate a test user (acceptance criterion c)
-docker compose exec freeradius sh -c 'echo "User-Name=kojotest,User-Password=kojopass" | radclient -x 127.0.0.1:1812 auth "$RADIUS_SHARED_SECRET"'
+docker compose exec freeradius sh -c 'echo "User-Name=hotspot.kubifatest,User-Password=hotspot.kubifapass" | radclient -x 127.0.0.1:1812 auth "$RADIUS_SHARED_SECRET"'
 
 # Config sanity check without starting the server
 docker compose run --rm --entrypoint freeradius freeradius -XC -d /etc/freeradius
@@ -57,11 +57,11 @@ Expected successful auth output starts with
 ## Deliberate omissions (documented, not forgotten)
 
 * **No `ports:` in any compose file.** The RADIUS container is reachable only
-  on the internal `kojo_net` bridge. MikroTik devices must reach it through the
+  on the internal `hotspot.kubifa_net` bridge. MikroTik devices must reach it through the
   PaaS reverse proxy or a site-to-site tunnel - never by publishing
   1812/1813 to the host.
 * **EAP / MSCHAPv2** is not wired up. Enable the `eap` module and the
   `inner-tunnel` site when the hotspot auth method is confirmed.
-* **`read_clients`** is `no`. Flip to `yes` when Kojo starts writing the `nas`
+* **`read_clients`** is `no`. Flip to `yes` when hotspot.kubifa starts writing the `nas`
   table, then delete the placeholder client.
 * **No business logic**: no voucher, expiry-extension or bandwidth policies.

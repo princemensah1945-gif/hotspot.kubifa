@@ -1,5 +1,5 @@
 # =============================================================================
-# Kojo's Hotspot frontend image (Vite + React + TypeScript + Tailwind CSS)
+# hotspot.kubifa frontend image (Vite + React + TypeScript + Tailwind CSS)
 #
 #   target=development -> Vite dev server with HMR on :5173
 #   target=production  -> static bundle served by `serve` on :3000
@@ -32,14 +32,9 @@ COPY . .
 # which is what a PaaS that path-routes /api to the backend wants.
 ARG FRONTEND_API_BASE_URL=""
 ENV FRONTEND_API_BASE_URL=${FRONTEND_API_BASE_URL}
-# ALSO build-time. Vite replaces `import.meta.env.FRONTEND_*` with literals
-# while running `npm run build`, so these can only come from build args -
-# setting them in the container's runtime `environment:` has no effect on a
-# prebuilt bundle.
-ARG FRONTEND_WHATSAPP_NUMBER=""
-ARG FRONTEND_WHATSAPP_COUNTRY_CODE="233"
-ENV FRONTEND_WHATSAPP_NUMBER=${FRONTEND_WHATSAPP_NUMBER}
-ENV FRONTEND_WHATSAPP_COUNTRY_CODE=${FRONTEND_WHATSAPP_COUNTRY_CODE}
+# Brand name baked into the bundle (override per deployment).
+ARG FRONTEND_BRAND_NAME="Kubifa Hotspot"
+ENV FRONTEND_BRAND_NAME=${FRONTEND_BRAND_NAME}
 RUN npm run build
 
 # --------------------------------------------------------------------- prod --

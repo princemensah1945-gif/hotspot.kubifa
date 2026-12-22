@@ -5,15 +5,24 @@ import type { ReactNode } from 'react'
 import { styles } from '@/core/global_theme/styles'
 
 interface AuthLayoutProps {
-  title: string
+  title: ReactNode
   subtitle?: string
   children: ReactNode
 }
 
 export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
   return (
-    <main className="grid min-h-screen place-items-center">
-      <section className={`surface-card w-full max-w-md border rounded-2xl ${styles.padding.main}`}>
+    <main
+      className="relative grid min-h-screen place-items-center bg-black bg-cover bg-center bg-no-repeat px-4 py-10"
+      style={{ backgroundImage: "url('/tower_b.jpg')" }}
+    >
+      {/* Black overlay keeps the card readable over the tower photo. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-black/60"
+      />
+
+      <section className="auth-card-glass relative z-10 w-full max-w-md rounded-2xl border p-6 shadow-2xl md:p-8">
         <header>
           <h1 className={`m-0 text-[var(--main-dark)] ${styles.form.title}`}>
             {title}

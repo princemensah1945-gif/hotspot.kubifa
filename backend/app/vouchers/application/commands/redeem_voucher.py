@@ -12,6 +12,7 @@ from app.vouchers.domain.services.redemption_service import RedemptionService
 class RedeemVoucherCommand:
     voucher_code: str
     mac_address: str
+    phone: str | None = None
 
 
 class RedeemVoucherHandler:
@@ -20,6 +21,8 @@ class RedeemVoucherHandler:
 
     def handle(self, command: RedeemVoucherCommand) -> VoucherDTO:
         voucher = self._redemption_service.redeem(
-            code=command.voucher_code, mac=command.mac_address
+            code=command.voucher_code,
+            mac=command.mac_address,
+            phone=command.phone,
         )
         return VoucherDTO.from_entity(voucher)

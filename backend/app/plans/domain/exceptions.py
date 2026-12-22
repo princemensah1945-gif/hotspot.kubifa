@@ -18,6 +18,13 @@ class InvalidPlan(PlanError):
     default_message = "The plan definition is invalid."
 
 
+class PlanExceedsBranchCapacity(InvalidPlan):
+    code = "plan_exceeds_branch_capacity"
+    default_message = (
+        "Plan speed exceeds the branch's configured backhaul capacity."
+    )
+
+
 class PlanNotFound(PlanError):
     code = "plan_not_found"
     http_status = 404

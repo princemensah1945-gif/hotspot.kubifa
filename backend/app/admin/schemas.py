@@ -14,7 +14,7 @@ class LoginRequest(BaseModel):
         min_length=3,
         max_length=320,
         description="Admin email address or phone number.",
-        examples=["admin@kojo.local"],
+        examples=["admin@hotspot.kubifa.local"],
     )
     password: str = Field(min_length=1, max_length=256, repr=False)
 

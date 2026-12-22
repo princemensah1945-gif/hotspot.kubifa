@@ -3,40 +3,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo&rsquo;s Community Network</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session" />
+  <title>{{BRAND_NAME}}</title>
 </head>
-<!--
-  Status shim: RouterOS serves this ONLY when a customer opens /status directly.
-
-  The real design lives in the portal, exactly like the login page - nothing is
-  styled here. The normal path never touches this file: the voucher form sends
-  the client straight to the portal session page as `dst`. This is a fallback,
-  so it forwards the client identity the router knows ($(mac), $(ip)) to the
-  same portal route; the API answers the billing/usage questions.
--->
 <body>
-  <div
-    id="kojo-status"
-    data-portal="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session"
-    data-mac="$(mac)"
-    data-ip="$(ip)"
-  ></div>
-
-  <noscript>
-    <p><a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session">Open the portal</a></p>
-  </noscript>
-
-  <script>
-    (function () {
-      var data = document.getElementById('kojo-status').dataset;
-      var query = [];
-
-      if (data.mac) query.push('mac=' + encodeURIComponent(data.mac));
-      if (data.ip) query.push('ip=' + encodeURIComponent(data.ip));
-
-      var target = data.portal + (query.length ? '?' + query.join('&') : '');
-      window.location.replace(target);
-    })();
-  </script>
+  <p>
+    <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session">Open the portal</a>
+  </p>
 </body>
 </html>

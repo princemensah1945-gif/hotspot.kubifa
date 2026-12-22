@@ -11,8 +11,10 @@ administrator out. `/health` still reports Redis as down.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 from uuid import uuid4
@@ -28,6 +30,7 @@ ADMIN_LOGIN_IDENTIFIER_KEY = "rl:admin:login:{identifier}"
 ADMIN_LOGIN_IP_KEY = "rl:admin:login:{ip}"
 PUBLIC_PURCHASE_IP_KEY = "rl:public:purchase:{ip}"
 PUBLIC_REDEEM_IP_KEY = "rl:public:redeem:{ip}"
+PUBLIC_SESSION_IP_KEY = "rl:public:session:{ip}"
 
 
 def admin_login_identifier_key(identifier: str) -> str:
@@ -48,6 +51,98 @@ def public_purchase_ip_key(ip: str) -> str:
 def public_redeem_ip_key(ip: str) -> str:
     """Rate-limit key for public manual voucher redemption from one IP."""
     return PUBLIC_REDEEM_IP_KEY.format(ip=ip)
+
+
+def public_session_ip_key(ip: str) -> str:
+    """Rate-limit key for public session reads/logouts from one IP."""
+    return PUBLIC_SESSION_IP_KEY.format(ip=ip)
+
+
+def public_purchase_mac_key(mac: str) -> str:
+    return f"rl:public:purchase:mac:{mac.upper()}"
+
+
+def public_purchase_phone_key(phone: str) -> str:
+    return f"rl:public:purchase:phone:{phone}"
+
+
+def public_redeem_mac_key(mac: str) -> str:
+    return f"rl:public:redeem:mac:{mac.upper()}"
+
+
+def public_session_identity_key(identity: str) -> str:
+    return f"rl:public:session:identity:{identity}"
+
+
+def _header_value(headers: Mapping[str, str], name: str) -> str | None:
+    target = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == target:
+            return str(value)
+    return None
+
+
+def _valid_ip(value: str | None) -> str | None:
+    candidate = (value or "").strip()
+    if not candidate:
+        return None
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return str(addr)
+
+
+def _is_trusted_proxy(peer_ip: str, trusted_proxies: Sequence[str]) -> bool:
+    try:
+        peer = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+        peer = peer.ipv4_mapped
+    for entry in trusted_proxies:
+        try:
+            if peer in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def resolve_client_ip(
+    peer_ip: str | None,
+    headers: Mapping[str, str],
+    trusted_proxies: Sequence[str],
+) -> str:
+    """Resolve the real client IP, trusting forwarding headers only from proxies."""
+    peer = _valid_ip(peer_ip) or (peer_ip or "unknown")
+    if peer == "unknown" or not _is_trusted_proxy(peer, trusted_proxies):
+        return peer
+
+    forwarded = _header_value(headers, "x-forwarded-for")
+    if forwarded:
+        chain = [
+            candidate
+            for entry in forwarded.split(",")
+            if (candidate := _valid_ip(entry)) is not None
+        ]
+        # Walk right-to-left so spoofed left-most XFF values are ignored.
+        for candidate in reversed(chain):
+            if not _is_trusted_proxy(candidate, trusted_proxies):
+                return candidate
+        if chain:
+            return chain[0]
+
+    cf_ip = _valid_ip(_header_value(headers, "cf-connecting-ip"))
+    if cf_ip:
+        return cf_ip
+
+    real_ip = _valid_ip(_header_value(headers, "x-real-ip"))
+    if real_ip:
+        return real_ip
+    return peer
 
 
 @dataclass(frozen=True, slots=True)

@@ -38,6 +38,16 @@ class LiveSessionDTO:
     voucher_code: str | None
     expires_at: datetime | None
     can_kick: bool
+    duration: int | None
+    billing_cycle: str | None
+    expiry_days: int | None
+    allowance_seconds: int | None
+    remaining_seconds: int | None
+    total_bytes_in: int
+    total_bytes_out: int
+    data_limit_gb: int | None
+    fup_enabled: bool
+    fup_throttled: bool
 
     @classmethod
     def from_entity(cls, session: LiveSession) -> "LiveSessionDTO":
@@ -61,6 +71,16 @@ class LiveSessionDTO:
             voucher_code=session.voucher_code,
             expires_at=session.expires_at,
             can_kick=session.can_kick,
+            duration=session.duration,
+            billing_cycle=session.billing_cycle,
+            expiry_days=session.expiry_days,
+            allowance_seconds=session.allowance_seconds,
+            remaining_seconds=session.remaining_seconds,
+            total_bytes_in=session.total_bytes_in,
+            total_bytes_out=session.total_bytes_out,
+            data_limit_gb=session.data_limit_gb,
+            fup_enabled=session.fup_applied,
+            fup_throttled=session.fup_throttled,
         )
 
 

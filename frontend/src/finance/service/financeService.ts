@@ -23,6 +23,11 @@ export interface FinanceTransaction {
   paid_at: string | null
   created_at: string | null
   updated_at: string | null
+  fulfillment_status: 'PENDING' | 'DONE' | 'FAILED'
+  voucher_id: number | null
+  fulfilled_at: string | null
+  fulfillment_attempts: number
+  last_fulfillment_error: string | null
 }
 
 export interface FinanceMetrics {

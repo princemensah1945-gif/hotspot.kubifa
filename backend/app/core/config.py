@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------ app --
-    app_name: str = "kojo-backend"
+    app_name: str = "hotspot.kubifa-backend"
     environment: str = Field(default="development")
     log_level: str = Field(default="INFO")
     debug: bool = Field(default=False)
@@ -40,8 +40,8 @@ class Settings(BaseSettings):
     # NOTE: the app must never use the MySQL root account.
     db_host: str = Field(default="mysql")
     db_port: int = Field(default=3306)
-    db_name: str = Field(default="kojo")
-    db_user: str = Field(default="kojo_app")
+    db_name: str = Field(default="hotspot.kubifa")
+    db_user: str = Field(default="hotspot.kubifa_app")
     db_password: str = Field(default="")
     db_pool_size: int = Field(default=5)
     db_max_overflow: int = Field(default=10)
@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     # -------------------------------------------------- devices / portal ----
     # Walled-garden target the router redirects hotspot clients to.
     portal_base_url: str = Field(default="http://localhost:8000")
+    # Configurable brand shown in hotspot templates/admin UI.
+    hotspot_brand_name: str = Field(default="Kubifa Hotspot")
+    # Comma-separated admin emails allowed to create/edit/push templates.
+    # Empty => any authenticated admin (compatibility); set in production.
+    template_editor_emails: str = Field(default="")
     # 7-step health gate budgets. The TCP check must stay short: a probe is
     # executed synchronously inside an admin request.
     device_tcp_timeout_seconds: float = Field(default=4.0)
@@ -135,9 +140,16 @@ class Settings(BaseSettings):
     payment_webhook_secret: str = Field(default="")
 
     # ------------------------------------------------ plans + vouchers ------
-    voucher_code_length: int = Field(default=17)
+    voucher_code_length: int = Field(default=13)
     voucher_batch_max_quantity: int = Field(default=5000)
     voucher_lock_ttl_seconds: int = Field(default=120)
+    # Fair Usage Policy check cadence for unlimited plans.
+    fup_check_interval_seconds: int = Field(default=60)
+    # Live `/ip/hotspot/active` re-check cadence (faster than DB totals).
+    fup_live_check_interval_seconds: int = Field(default=10)
+    # Trigger slightly before the advertised GB threshold to absorb polling
+    # lag and prevent a heavy download from overshooting the FUP cap.
+    fup_safety_margin_ratio: float = Field(default=0.95)
 
     # ------------------------------------------------ RADIUS / CoA ---------
     # Shared secret used both for RADIUS auth and RFC 5176 Disconnect-Request.
@@ -163,7 +175,12 @@ class Settings(BaseSettings):
     public_rate_limit_enabled: bool = Field(default=True)
     public_purchase_rate_limit_attempts: int = Field(default=10)
     public_redeem_rate_limit_attempts: int = Field(default=10)
+    public_session_rate_limit_attempts: int = Field(default=60)
     public_rate_limit_window_seconds: int = Field(default=60)
+    # Only these reverse-proxy peers may supply CF-Connecting-IP / X-Forwarded-For.
+    trusted_proxies: str = Field(
+        default="127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8"
+    )
     # Once a client IP is throttled on `POST /public/redeem` the portal disables
     # its Activate button for this long. Returned to the browser as
     # `cooldown_seconds` on the 429 payload.
@@ -183,7 +200,7 @@ class Settings(BaseSettings):
         default="https://api.smsonlinegh.com/v5/message/sms/send"
     )
     sms_api_key: str = Field(default="")
-    sms_sender_id: str = Field(default="Kojo")
+    sms_sender_id: str = Field(default="hotspot.kubifa")
     sms_timeout_seconds: float = Field(default=10.0)
 
     # ---------------------------------------------------- alerts / incidents --
@@ -247,6 +264,22 @@ class Settings(BaseSettings):
             origin.strip()
             for origin in self.cors_allowed_origins.split(",")
             if origin.strip()
+        ]
+
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        return [
+            proxy.strip()
+            for proxy in self.trusted_proxies.split(",")
+            if proxy.strip()
+        ]
+
+    @property
+    def template_editor_email_list(self) -> list[str]:
+        return [
+            email.strip().lower()
+            for email in self.template_editor_emails.split(",")
+            if email.strip()
         ]
 
     @property
@@ -330,13 +363,18 @@ class Settings(BaseSettings):
         """Guard the voucher/rate-limit knobs against nonsense values."""
         if self.voucher_lock_ttl_seconds <= 0:
             raise ValueError("VOUCHER_LOCK_TTL_SECONDS must be positive.")
-        if not 8 <= self.voucher_code_length <= 32:
-            raise ValueError("VOUCHER_CODE_LENGTH must be between 8 and 32.")
+        if self.fup_live_check_interval_seconds <= 0:
+            raise ValueError("FUP_LIVE_CHECK_INTERVAL_SECONDS must be positive.")
+        if not 0 < self.fup_safety_margin_ratio <= 1:
+            raise ValueError("FUP_SAFETY_MARGIN_RATIO must be between 0 and 1.")
+        if not 13 <= self.voucher_code_length <= 32:
+            raise ValueError("VOUCHER_CODE_LENGTH must be between 13 and 32.")
         if self.voucher_batch_max_quantity <= 0:
             raise ValueError("VOUCHER_BATCH_MAX_QUANTITY must be positive.")
         if (
             self.public_purchase_rate_limit_attempts <= 0
             or self.public_redeem_rate_limit_attempts <= 0
+            or self.public_session_rate_limit_attempts <= 0
             or self.public_rate_limit_window_seconds <= 0
             or self.public_redeem_cooldown_seconds <= 0
         ):
@@ -348,6 +386,23 @@ class Settings(BaseSettings):
         """0 disables the Incident Log purge; negative is a typo."""
         if self.alert_log_retention_days < 0:
             raise ValueError("ALERT_LOG_RETENTION_DAYS cannot be negative.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_portal_base_url(self) -> "Settings":
+        """Require a strict portal origin; production must use HTTPS."""
+        from app.shared.template_security import (
+            TemplateSecurityError,
+            validate_portal_base_url,
+        )
+
+        try:
+            self.portal_base_url = validate_portal_base_url(
+                self.portal_base_url,
+                allow_local_http=not self.is_production,
+            )
+        except TemplateSecurityError as exc:
+            raise ValueError(str(exc)) from exc
         return self
 
 

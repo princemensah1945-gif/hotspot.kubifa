@@ -38,6 +38,24 @@ export interface LiveSession {
   /** End of the paid window (voucher `expires_at`), naive UTC ISO. */
   expires_at: string | null
   can_kick: boolean
+  /** Plan snapshot: usage duration and cycle (e.g. 12 HOURS). */
+  duration: number | null
+  billing_cycle: 'HOURS' | 'DAYS' | null
+  /** Plan snapshot: calendar-day hard expiry. */
+  expiry_days: number | null
+  allowance_seconds: number | null
+  /** Usage time left (allowance minus accounted + live session time). */
+  remaining_seconds: number | null
+  /** Cumulative upload bytes (completed sessions + current session). */
+  total_bytes_in: number
+  /** Cumulative download bytes (completed sessions + current session). */
+  total_bytes_out: number
+  /** Plan snapshot: data cap in GB (null = unlimited). */
+  data_limit_gb: number | null
+  /** Plan snapshot: FUP configured on the voucher. */
+  fup_enabled: boolean
+  /** True once the FUP sweep throttled this session's RADIUS speeds. */
+  fup_throttled: boolean
 }
 
 export interface SessionSummary {

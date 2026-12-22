@@ -1,5 +1,5 @@
 # =============================================================================
-# Kojo's Hotspot (KOJO'X) - developer entrypoints
+# hotspot.kubifa - developer entrypoints
 #
 #   make            -> list targets
 #   make up         -> build + start the whole dev stack
@@ -77,17 +77,17 @@ fmt: ## Auto-format the backend
 	$(COMPOSE) exec backend ruff check --fix app tests
 
 seed: ## DEV ONLY: insert the RADIUS test user used by acceptance check (c)
-	$(COMPOSE) exec -T mysql sh -c 'mysql -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" "$$MYSQL_DATABASE" -e "INSERT INTO radcheck (username, attribute, op, value) VALUES (\"kojotest\", \"Cleartext-Password\", \":=\", \"kojopass\") ON DUPLICATE KEY UPDATE value = VALUES(value);"'
+	$(COMPOSE) exec -T mysql sh -c 'mysql -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" "$$MYSQL_DATABASE" -e "INSERT INTO radcheck (username, attribute, op, value) VALUES (\"hotspot.kubifatest\", \"Cleartext-Password\", \":=\", \"hotspot.kubifapass\") ON DUPLICATE KEY UPDATE value = VALUES(value);"'
 
 seed-admin: ## DEV ONLY: provision the .env bootstrap admin (override: EMAIL=... PHONE=...)
 	$(COMPOSE) exec -e ADMIN_PASSWORD="$(ADMIN_PASSWORD)" backend \
 		python -m app.admin.seed $(if $(EMAIL),--email "$(EMAIL)") $(if $(PHONE),--phone "$(PHONE)")
-	@echo "radcheck seeded with kojotest / kojopass (dev only)."
+@echo "radcheck seeded with hotspot.kubifatest / hotspot.kubifapass (dev only)."
 
 health: ## Print health status of every container
 	$(COMPOSE) ps --format 'table {{.Name}}\t{{.Service}}\t{{.Status}}'
 
-radius-test: ## Acceptance (c): authenticate kojotest through FreeRADIUS
+radius-test: ## Acceptance (c): authenticate hotspot.kubifatest through FreeRADIUS
 	@./infra/scripts/verify-radius-auth.sh
 
 radius-debug: ## Run FreeRADIUS in debug mode in the foreground (Ctrl+C to stop)

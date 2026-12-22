@@ -14,8 +14,12 @@ export interface Branch {
   name: string
   location: string
   timezone: string
+  /** Hotspot/VLAN IPv4 CIDRs auto-detected from the branch router. */
+  hotspot_subnets: string[]
   device_ip: string | null
   max_clients: number | null
+  upload_capacity_mbps: number | null
+  download_capacity_mbps: number | null
   device_status: BranchDeviceStatus
   is_active: boolean
   created_at: string | null
@@ -23,6 +27,10 @@ export interface Branch {
   /** Devices currently connected on the branch router (same count as the
    * dashboard Capacity card; 0 while the session snapshot is unavailable). */
   active_sessions?: number
+  /** FREE_TRIAL plan projection; UNKNOWN when the branch has no trial plan. */
+  free_trial_status: 'ACTIVE' | 'INACTIVE' | 'UNKNOWN'
+  free_trial_claims: number | null
+  free_trial_daily_cap: number | null
 }
 
 export interface BranchSummary {
@@ -50,6 +58,8 @@ export interface BranchInput {
   name: string
   location: string
   timezone?: string
+  upload_capacity_mbps?: number | null
+  download_capacity_mbps?: number | null
   is_active?: boolean
 }
 

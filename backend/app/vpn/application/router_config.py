@@ -20,7 +20,7 @@ from dataclasses import dataclass
 #: Interface name the MikroTik adapter manages; keep the script in sync.
 INTERFACE_NAME = "wg-cloud"
 #: Comment stamped on every object we create, so cleanup can find them.
-MANAGED_COMMENT = "kojo-vpn"
+MANAGED_COMMENT = "hotspot.kubifa-vpn"
 #: RouterOS only keeps a tunnel open behind NAT when keepalive is set.
 KEEPALIVE = "25s"
 

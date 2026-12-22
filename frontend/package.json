@@ -1,9 +1,9 @@
 {
-  "name": "kojo-frontend",
+  "name": "hotspot.kubifa-frontend",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Kojo's Hotspot admin web client - React + TypeScript (Vite)",
+  "description": "hotspot.kubifa admin web client - React + TypeScript (Vite)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

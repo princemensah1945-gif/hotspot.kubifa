@@ -117,6 +117,9 @@ class CreateBranchRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     location: str = Field(min_length=1, max_length=128)
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    subnet: str | None = Field(default=None, max_length=32)
+    upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
     is_active: bool = True
 
 
@@ -126,6 +129,9 @@ class UpdateBranchRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     location: str | None = Field(default=None, min_length=1, max_length=128)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    subnet: str | None = Field(default=None, max_length=32)
+    upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -142,8 +148,11 @@ class BranchResponse(BaseModel):
     name: str
     location: str
     timezone: str
+    hotspot_subnets: list[str]
     device_ip: str | None
     max_clients: int | None
+    upload_capacity_mbps: int | None
+    download_capacity_mbps: int | None
     device_status: str
     is_active: bool
     created_at: datetime | None
@@ -151,6 +160,9 @@ class BranchResponse(BaseModel):
     # Devices currently connected on this branch's router, so the registry's
     # Capacity bar reads the same number as the dashboard card.
     active_sessions: int = 0
+    free_trial_status: str = "UNKNOWN"
+    free_trial_claims: int | None = None
+    free_trial_daily_cap: int | None = None
 
 
 class BranchSummaryResponse(BaseModel):

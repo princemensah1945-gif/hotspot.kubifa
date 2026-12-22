@@ -3,30 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo&rsquo;s Community Network</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}?logged_out=1" />
+  <title>{{BRAND_NAME}}</title>
 </head>
-<!--
-  Logout shim: the router serves this after `$(link-logout)` terminates the
-  session (or when /logout is opened directly). No design here - it forwards to
-  the portal, which owns the page and can offer "buy another voucher".
--->
 <body>
-  <div
-    id="kojo-logout"
-    data-portal="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}?logged_out=1"
-  ></div>
-
-  <noscript>
-    <p>
-      You are logged out.
-      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Back to the portal</a>
-    </p>
-  </noscript>
-
-  <script>
-    window.location.replace(
-      document.getElementById('kojo-logout').dataset.portal,
-    );
-  </script>
+  <p>
+    You are logged out.
+    <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Back to the portal</a>
+  </p>
 </body>
 </html>

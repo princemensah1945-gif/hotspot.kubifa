@@ -58,6 +58,7 @@ celery.conf.update(
         "app.alerts.infrastructure.background_tasks.html_match_task",
         "app.finance.infrastructure.tasks",
         "app.radius.infrastructure.tasks",
+        "app.vouchers.infrastructure.tasks",
         "app.vpn.infrastructure.tasks",
     ),
     # Orphaned PENDING payments are reconciled every five minutes; RADIUS
@@ -67,6 +68,10 @@ celery.conf.update(
         "reconcile-pending-payments": {
             "task": "finance.reconcile_pending_transactions",
             "schedule": 300.0,
+        },
+        "retry-unfulfilled-payments": {
+            "task": "finance.retry_fulfillments",
+            "schedule": 60.0,
         },
         "check-radius-health": {
             "task": "radius.check_health",
@@ -89,6 +94,22 @@ celery.conf.update(
         "purge-incident-log": {
             "task": "alerts.purge_incident_log",
             "schedule": crontab(hour=3, minute=15),
+        },
+        # Fair Usage Policy: watch radacct usage for unlimited plans and
+        # throttle crossed sessions via CoA-Request.
+        "enforce-fup": {
+            "task": "vouchers.enforce_fup",
+            "schedule": float(settings.fup_live_check_interval_seconds),
+        },
+        # Free-trial expiry: apply CHARGE / CUT_OFF / RUN_DOWN.
+        "expire-trials": {
+            "task": "vouchers.expire_trials",
+            "schedule": 30.0,
+        },
+        # Hard expiry for paid vouchers: disconnect + mark EXPIRED.
+        "expire-paid-vouchers": {
+            "task": "vouchers.expire_paid",
+            "schedule": 30.0,
         },
     },
 )

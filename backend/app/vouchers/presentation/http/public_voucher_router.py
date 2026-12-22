@@ -10,20 +10,34 @@ provider signature instead (and is server-to-server, so CORS is irrelevant).
 
 from __future__ import annotations
 
+import logging
+import secrets
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.admin.controller import get_rate_limiter
 from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
+from app.devices.presentation.http.infrastructure_router import (
+    get_adapter_factory,
+    get_device_repository,
+)
 from app.finance.application.commands.process_webhook import (
     ProcessWebhook,
     ProcessWebhookResult,
+    fulfill_transaction,
+    validate_payment_verification,
+)
+from app.finance.application.events import PaymentSucceededPublisher
+from app.finance.domain.entities.transaction import (
+    FulfillmentStatus,
+    Transaction,
+    TransactionStatus,
 )
 from app.finance.application.commands.record_pending_transaction import (
     RecordPendingTransactionCommand,
@@ -38,14 +52,29 @@ from app.finance.infrastructure.persistence.sqlalchemy.transaction_repo import (
 from app.plans.domain.exceptions import PlanInactive, PlanNotFound
 from app.plans.domain.repositories.plan_repository import PlanRepository
 from app.plans.presentation.http.plan_router import get_plan_repository
+from app.shared.customer_auth import (
+    CUSTOMER_SESSION_COOKIE,
+    issue_customer_token,
+    issue_payment_return_token,
+    issue_portal_context_token,
+    verify_customer_token,
+    verify_payment_return_token,
+    verify_portal_context_token,
+)
+from app.shared.clock import utcnow
 from app.shared.persistence.dependencies import get_db
 from app.shared.rate_limiter import (
     RateLimiter,
     RateLimitExceeded,
     RateLimitPolicy,
     public_purchase_ip_key,
+    public_purchase_mac_key,
+    public_purchase_phone_key,
     public_redeem_ip_key,
+    public_redeem_mac_key,
+    resolve_client_ip,
 )
+from app.shared.redis import get_redis
 from app.vouchers.application.commands.generate_sale_voucher import (
     GenerateSaleVoucherHandler,
 )
@@ -63,18 +92,34 @@ from app.vouchers.application.voucher_activity import (
 from app.vouchers.domain.entities.voucher import VoucherStatus
 from app.vouchers.domain.entities.voucher_transaction import (
     CHANNEL_MANUAL,
+    CHANNEL_ONLINE,
     RESULT_ALREADY_ACTIVE,
     RESULT_FAILED,
     RESULT_SUCCESS,
 )
-from app.vouchers.domain.exceptions import VoucherCodeInvalid, VoucherError, VouchersSoldOut
+from app.vouchers.domain.exceptions import (
+    TrialAlreadyClaimed,
+    TrialDailyCapReached,
+    TrialPhoneNotVerified,
+    TrialPhoneRequired,
+    VoucherCodeInvalid,
+    VoucherError,
+    VouchersSoldOut,
+)
 from app.vouchers.domain.repositories.voucher_repository import VoucherRepository
 from app.vouchers.domain.repositories.voucher_transaction_repository import (
     VoucherTransactionRepository,
 )
 from app.vouchers.domain.services.redemption_service import RedemptionService
 from app.vouchers.domain.value_objects.mac_address import MacAddress
+from app.vouchers.domain.value_objects.phone import normalise_phone_e164
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
+from app.vouchers.infrastructure.network.coa_verifier import RouterCoaVerifier
+from app.vouchers.infrastructure.network.device_mac_verifier import RouterMacVerifier
+from app.vouchers.infrastructure.network.router_login_url import (
+    resolve_router_login_url,
+)
+from app.vouchers.infrastructure.network.routeros_binding import RouteroSTrialBinding
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
 from app.vouchers.infrastructure.network.radius_provisioner import (
     SqlRadiusProvisioner,
@@ -89,6 +134,7 @@ from app.vouchers.infrastructure.sms.sms_gateway import build_sms_gateway
 from app.vouchers.presentation.http.voucher_router import get_voucher_repository
 
 router = APIRouter(prefix="/public", tags=["public-vouchers"])
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------ composition ---
@@ -108,18 +154,45 @@ def get_coa_sender() -> PyradCoaSender:
     return PyradCoaSender()
 
 
+def get_trial_verifier(
+    devices=Depends(get_device_repository),
+    adapters=Depends(get_adapter_factory),
+) -> RouterMacVerifier:
+    return RouterMacVerifier(devices=devices, adapter_factory=adapters)
+
+
+def get_router_binding(
+    devices=Depends(get_device_repository),
+    adapters=Depends(get_adapter_factory),
+) -> RouteroSTrialBinding:
+    return RouteroSTrialBinding(devices=devices, adapter_factory=adapters)
+
+
+def get_coa_verifier(
+    devices=Depends(get_device_repository),
+    adapters=Depends(get_adapter_factory),
+) -> RouterCoaVerifier:
+    return RouterCoaVerifier(devices=devices, adapter_factory=adapters)
+
+
 def get_redemption_service(
     repository: VoucherRepository = Depends(get_voucher_repository),
     provisioner: SqlRadiusProvisioner = Depends(get_radius_provisioner),
     coa_sender: PyradCoaSender = Depends(get_coa_sender),
     branches: BranchRepository = Depends(get_branch_repository),
+    trial_verifier: RouterMacVerifier = Depends(get_trial_verifier),
+    router_binding: RouteroSTrialBinding = Depends(get_router_binding),
+    coa_verifier: RouterCoaVerifier = Depends(get_coa_verifier),
 ) -> RedemptionService:
     settings = get_settings()
     return RedemptionService(
         repository,
         provisioner,
         coa_sender=coa_sender,
+        coa_verifier=coa_verifier,
         branches=branches,
+        trial_verifier=trial_verifier,
+        router_binding=router_binding,
         lock_ttl_seconds=settings.voucher_lock_ttl_seconds,
     )
 
@@ -148,6 +221,20 @@ def get_process_webhook_handler(
     )
 
 
+def get_finance_transaction_repository(
+    session=Depends(get_db),
+) -> SqlAlchemyTransactionRepository:
+    return SqlAlchemyTransactionRepository(session)
+
+
+def get_finance_payment_gateway() -> ExpressPayFinanceGateway:
+    return ExpressPayFinanceGateway()
+
+
+def get_payment_succeeded_publisher(session=Depends(get_db)):
+    return build_payment_succeeded_publisher(session)
+
+
 def get_redeem_handler(
     redemption: RedemptionService = Depends(get_redemption_service),
 ) -> RedeemVoucherHandler:
@@ -156,14 +243,15 @@ def get_redeem_handler(
 
 # ------------------------------------------------------------ rate limits ---
 def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    settings = get_settings()
+    peer = request.client.host if request.client else None
+    return resolve_client_ip(peer, request.headers, settings.trusted_proxy_list)
 
 
-def _enforce(
-    request: Request,
+def _consume_or_raise(
     limiter: RateLimiter,
+    keys: list[str],
     *,
-    key_factory: Callable[[str], str],
     limit: int,
     cooldown_seconds: int | None = None,
 ) -> None:
@@ -171,7 +259,7 @@ def _enforce(
     if not settings.public_rate_limit_enabled:
         return
     result = limiter.consume(
-        [key_factory(_client_ip(request))],
+        keys,
         policy=RateLimitPolicy(
             limit=limit, window_seconds=settings.public_rate_limit_window_seconds
         ),
@@ -182,6 +270,22 @@ def _enforce(
             message="Too many requests. Please try again shortly.",
             cooldown_seconds=cooldown_seconds,
         )
+
+
+def _enforce(
+    request: Request,
+    limiter: RateLimiter,
+    *,
+    key_factory: Callable[[str], str],
+    limit: int,
+    cooldown_seconds: int | None = None,
+) -> None:
+    _consume_or_raise(
+        limiter,
+        [key_factory(_client_ip(request))],
+        limit=limit,
+        cooldown_seconds=cooldown_seconds,
+    )
 
 
 def enforce_purchase_rate_limit(
@@ -210,12 +314,79 @@ def enforce_redeem_rate_limit(
     )
 
 
+def _resolve_router_id(devices, branch_id: int) -> int | None:
+    """Pick the branch router a customer session token is bound to."""
+    try:
+        items, _ = devices.list(
+            branch_id=branch_id, status=None, search=None, offset=0, limit=50
+        )
+    except Exception:  # noqa: BLE001 - token can be issued without router binding
+        return None
+    if not items:
+        return None
+    active = [item for item in items if getattr(item, "status", None) == "ACTIVE"]
+    chosen = (active or items)[0]
+    return int(chosen.id) if getattr(chosen, "id", None) is not None else None
+
+
+def _issue_portal_session(
+    *,
+    response: Response,
+    vouchers: VoucherRepository,
+    voucher_id: int,
+    mac: MacAddress,
+    branch_id: int,
+    router_id: int | None,
+    request: Request | None,
+) -> str:
+    now = utcnow()
+    handoff_token = vouchers.create_handoff_token(
+        voucher_id=voucher_id,
+        # The claimed-voucher dialog waits for the customer to save the code
+        # before auto-connecting; the token is still single-use and bound to
+        # the customer session cookie.
+        expires_at=now + timedelta(minutes=10),
+    )
+    session_token = issue_customer_token(
+        voucher_id=voucher_id,
+        mac=str(mac),
+        branch_id=branch_id,
+        router_id=router_id,
+        client_ip=_client_ip(request) if request is not None else None,
+    )
+    settings = get_settings()
+    response.set_cookie(
+        key=CUSTOMER_SESSION_COOKIE,
+        value=session_token,
+        max_age=24 * 3600,
+        httponly=True,
+        secure=settings.resolved_cookie_secure,
+        samesite=settings.admin_cookie_samesite,
+        path="/",
+    )
+    return handoff_token
+
+
 # ------------------------------------------------------------- contracts ---
+class PortalContextRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    branch_id: int = Field(gt=0)
+    mac_address: str = Field(min_length=1, max_length=32)
+
+
+class PortalContextResponse(BaseModel):
+    portal_token: str
+    branch_id: int
+    mac_address: str
+    expires_in: int
+
+
 class PurchaseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     plan_id: int = Field(gt=0)
-    mac_address: str = Field(min_length=1, max_length=32)
+    portal_token: str = Field(min_length=16, max_length=512)
     phone: str | None = Field(
         default=None,
         max_length=32,
@@ -224,15 +395,32 @@ class PurchaseRequest(BaseModel):
 
 
 class PurchaseResponse(BaseModel):
-    checkout_url: str
+    checkout_url: str | None = None
     reference: str
+    voucher_code: str | None = None
+    expires_at: datetime | None = None
+    handoff_token: str | None = None
+    payment_token: str | None = None
+
+
+class PaymentStatusResponse(BaseModel):
+    status: str
+    voucher_code: str | None = None
+    expires_at: datetime | None = None
+    handoff_token: str | None = None
+    message: str | None = None
 
 
 class RedeemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     voucher_code: str = Field(min_length=1, max_length=64)
-    mac_address: str = Field(min_length=1, max_length=32)
+    portal_token: str = Field(min_length=16, max_length=512)
+    phone: str | None = Field(
+        default=None,
+        max_length=32,
+        description="Optional; only required by free-trial plans.",
+    )
 
 
 class RedeemResponse(BaseModel):
@@ -240,7 +428,39 @@ class RedeemResponse(BaseModel):
     plan_id: int
     status: str
     expires_at: datetime | None
+    handoff_token: str | None = None
     message: str = "Voucher activated. You are now online."
+
+
+class TrialOtpRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    phone: str = Field(min_length=1, max_length=32)
+    plan_id: int = Field(gt=0)
+    branch_id: int = Field(gt=0)
+    portal_token: str = Field(min_length=16, max_length=512)
+
+
+class TrialOtpVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    phone: str = Field(min_length=1, max_length=32)
+    plan_id: int = Field(gt=0)
+    branch_id: int = Field(gt=0)
+    code: str = Field(min_length=4, max_length=12)
+
+
+class HandoffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    voucher_code: str = Field(min_length=1, max_length=64)
+    handoff_token: str = Field(min_length=8, max_length=256)
+
+
+class HandoffResponse(BaseModel):
+    username: str
+    password: str
+    router_login_url: str | None = None
 
 
 class WebhookResponse(BaseModel):
@@ -248,6 +468,67 @@ class WebhookResponse(BaseModel):
 
 
 # --------------------------------------------------------------- routes ---
+def _require_portal_context(request: Request, portal_token: str) -> dict:
+    context = verify_portal_context_token(portal_token)
+    if context is None:
+        raise VoucherError(
+            "Portal context is invalid or expired. Reopen the portal from the hotspot."
+        )
+    issued_ip = context.get("ip")
+    client_ip = _client_ip(request)
+    if issued_ip and str(issued_ip) != str(client_ip):
+        raise VoucherError("Portal context does not match this client.")
+    return context
+
+
+def _context_mac(context: dict) -> MacAddress:
+    return MacAddress(str(context.get("mac") or ""))
+
+
+def _context_branch_id(context: dict) -> int:
+    try:
+        branch_id = int(context.get("branch_id") or 0)
+    except (TypeError, ValueError) as exc:
+        raise VoucherError("Portal context branch is invalid.") from exc
+    if branch_id <= 0:
+        raise VoucherError("Portal context branch is invalid.")
+    return branch_id
+
+
+@router.post(
+    "/portal/context",
+    response_model=PortalContextResponse,
+    dependencies=[Depends(enforce_purchase_rate_limit)],
+    summary="Issue a signed branch/MAC context token for the hotspot portal",
+)
+def portal_context(
+    payload: PortalContextRequest,
+    request: Request,
+    branches: BranchRepository = Depends(get_branch_repository),
+    verifier: RouterMacVerifier = Depends(get_trial_verifier),
+) -> PortalContextResponse:
+    mac = MacAddress(payload.mac_address)
+    branch = branches.get(payload.branch_id)
+    if branch is None or not branch.is_active:
+        raise VoucherError("The selected hotspot branch is not available.")
+    if not verifier.verify(branch_id=payload.branch_id, mac=mac):
+        raise VoucherError(
+            "This device is not connected to the selected hotspot."
+        )
+    token = issue_portal_context_token(
+        branch_id=payload.branch_id,
+        mac=mac.value,
+        client_ip=_client_ip(request),
+        ttl_seconds=600,
+    )
+    return PortalContextResponse(
+        portal_token=token,
+        branch_id=payload.branch_id,
+        mac_address=mac.value,
+        expires_in=600,
+    )
+
+
 @router.post(
     "/purchase",
     response_model=PurchaseResponse,
@@ -256,12 +537,36 @@ class WebhookResponse(BaseModel):
 )
 def purchase(
     payload: PurchaseRequest,
+    response: Response,
+    request: Request,
+    devices=Depends(get_device_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     payment: ExpressPayGateway = Depends(get_payment_gateway),
     ledger: RecordPendingTransactionHandler = Depends(get_record_pending_handler),
+    redemption: RedemptionService = Depends(get_redemption_service),
+    activity: VoucherTransactionRepository = Depends(
+        get_voucher_transaction_repository
+    ),
+    limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> PurchaseResponse:
-    mac = MacAddress(payload.mac_address)  # 400 when malformed
+    context = _require_portal_context(request, payload.portal_token)
+    mac = _context_mac(context)
+    context_branch_id = _context_branch_id(context)
+
+    purchase_keys = [public_purchase_mac_key(mac.value)]
+    if payload.phone:
+        try:
+            phone_identity = normalise_phone_e164(payload.phone)
+        except Exception:  # noqa: BLE001 - still rate-limit malformed phones
+            phone_identity = payload.phone.strip()
+        if phone_identity:
+            purchase_keys.append(public_purchase_phone_key(phone_identity))
+    _consume_or_raise(
+        limiter,
+        purchase_keys,
+        limit=get_settings().public_purchase_rate_limit_attempts,
+    )
 
     plan = plans.get(payload.plan_id)
     if plan is None:
@@ -270,6 +575,111 @@ def purchase(
         raise PlanInactive()
     if plan.id is None:  # pragma: no cover
         raise PlanNotFound()
+    if int(plan.branch_id) != context_branch_id:
+        raise VoucherError("The selected plan does not belong to this hotspot.")
+
+    if plan.plan_type.value == "FREE_TRIAL":
+        if not payload.phone:
+            raise TrialPhoneRequired()
+        phone = normalise_phone_e164(payload.phone)
+        if not vouchers.phone_is_verified(
+            phone=phone,
+            plan_id=plan.id,
+            branch_id=plan.branch_id,
+            now=utcnow(),
+        ):
+            raise TrialPhoneNotVerified()
+        if vouchers.trial_claim_exists(
+            plan_id=plan.id,
+            branch_id=plan.branch_id,
+            mac_address=mac.value,
+            phone=phone,
+        ):
+            # The claim may be from a previous attempt whose response was lost
+            # (slow RADIUS provisioning / network drop). If the voucher is
+            # still valid on this device, resume it instead of rejecting.
+            existing = vouchers.find_resumable_trial_voucher(
+                plan_id=plan.id,
+                branch_id=plan.branch_id,
+                mac_address=mac.value,
+                phone=phone,
+                now=utcnow(),
+            )
+            if existing is None or existing.id is None:
+                raise TrialAlreadyClaimed()
+            reference = f"TRIAL-{uuid4().hex[:16].upper()}"
+            record_attempt(
+                activity,
+                code=existing.code.value,
+                channel=CHANNEL_ONLINE,
+                result=RESULT_ALREADY_ACTIVE,
+                mac_address=mac.value,
+                voucher_id=existing.id,
+                branch_id=existing.branch_id,
+                plan_id=plan.id,
+                plan=plan,
+                payment_ref=reference,
+                amount_minor=0,
+            )
+            handoff_token = _issue_portal_session(
+                response=response,
+                vouchers=vouchers,
+                voucher_id=existing.id,
+                mac=mac,
+                branch_id=existing.branch_id,
+                router_id=_resolve_router_id(devices, existing.branch_id),
+                request=request,
+            )
+            return PurchaseResponse(
+                checkout_url=None,
+                reference=reference,
+                voucher_code=existing.code.formatted,
+                expires_at=existing.expires_at,
+                handoff_token=handoff_token,
+            )
+        if plan.trial_daily_cap and plan.trial_daily_cap > 0:
+            claimed = vouchers.count_trial_claims_since(
+                plan_id=plan.id,
+                branch_id=plan.branch_id,
+                since=utcnow() - timedelta(days=1),
+            )
+            if claimed >= plan.trial_daily_cap:
+                raise TrialDailyCapReached()
+        if vouchers.count_available(plan.id) < 1:
+            raise VouchersSoldOut()
+        reference = f"TRIAL-{uuid4().hex[:16].upper()}"
+        voucher = redemption.redeem_available(
+            plan_id=plan.id, mac=mac, phone=phone
+        )
+        record_attempt(
+            activity,
+            code=voucher.code.value,
+            channel=CHANNEL_ONLINE,
+            result=RESULT_SUCCESS,
+            mac_address=mac.value,
+            voucher_id=voucher.id,
+            branch_id=voucher.branch_id,
+            plan_id=plan.id,
+            plan=plan,
+            payment_ref=reference,
+            amount_minor=0,
+        )
+        handoff_token = _issue_portal_session(
+            response=response,
+            vouchers=vouchers,
+            voucher_id=voucher.id,
+            mac=mac,
+            branch_id=voucher.branch_id,
+            router_id=_resolve_router_id(devices, voucher.branch_id),
+            request=request,
+        )
+        return PurchaseResponse(
+            checkout_url=None,
+            reference=reference,
+            voucher_code=voucher.code.formatted,
+            expires_at=voucher.expires_at,
+            handoff_token=handoff_token,
+        )
 
     # A plan does not need a pre-generated batch to be sold: mint one voucher
     # on the first sale (an "Online sale - <date>" batch) so empty stock can
@@ -281,7 +691,21 @@ def purchase(
         # Minting failed (Redis/DB hiccup); still never take money for nothing.
         raise VouchersSoldOut()
 
-    reference = f"KOJO-{uuid4().hex[:16].upper()}"
+    reference = uuid4().hex[:16].upper()
+    settings = get_settings()
+    payment_token = issue_payment_return_token(
+        reference=reference,
+        branch_id=int(plan.branch_id),
+        mac=mac.value,
+        client_ip=_client_ip(request),
+    )
+    return_url = _payment_return_url(
+        base=settings.expresspay_return_url,
+        branch_id=int(plan.branch_id),
+        mac=mac.value,
+        reference=reference,
+        payment_token=payment_token,
+    )
     session = payment.create_checkout(
         plan_id=plan.id,
         plan_name=plan.name,
@@ -290,6 +714,7 @@ def purchase(
         mac_address=mac.value,
         phone=payload.phone,
         reference=reference,
+        return_url=return_url,
     )
     # Finance owns the ledger; checkout failures never create a row.
     ledger.handle(
@@ -303,7 +728,195 @@ def purchase(
         )
     )
     return PurchaseResponse(
-        checkout_url=session.checkout_url, reference=session.reference
+        checkout_url=session.checkout_url,
+        reference=session.reference,
+        payment_token=payment_token,
+    )
+
+
+def _payment_return_url(
+    *,
+    base: str,
+    branch_id: int,
+    mac: str,
+    reference: str,
+    payment_token: str,
+) -> str | None:
+    """Return the browser to the same branch portal after ExpressPay.
+
+    ExpressPay appends ``?order-id=<ref>&token=<ws_token>`` to whatever
+    redirect-url it is given. A query string of our own would therefore turn
+    the return URL into ``...?payment_token=X?order-id=...`` and the portal
+    could never verify the signed payment token. Keep the return URL path-only
+    so ExpressPay's appended query is harmless on every return path
+    (automatic redirect, "I Have Paid", "Go back to Merchant").
+    """
+    cleaned = (base or "").strip()
+    if not cleaned:
+        return None
+    return (
+        f"{cleaned.rstrip('/')}/b/{int(branch_id)}"
+        f"/pay/{reference}/{payment_token}"
+    )
+
+
+def _payment_verify_allowed(reference: str) -> bool:
+    """Allow one ExpressPay query per payment reference every few seconds."""
+    try:
+        return bool(
+            get_redis().set(
+                f"payment:verify:{reference}", "1", nx=True, ex=3
+            )
+        )
+    except Exception:  # noqa: BLE001 - Redis down must not block payment status
+        return True
+
+
+def _refresh_paid_transaction(
+    transaction: Transaction,
+    *,
+    repository: SqlAlchemyTransactionRepository,
+    gateway: ExpressPayFinanceGateway,
+    publisher: PaymentSucceededPublisher,
+) -> None:
+    """Verify a pending payment immediately and retry fulfillment if needed."""
+    if transaction.status is TransactionStatus.PENDING and _payment_verify_allowed(
+        transaction.express_pay_ref
+    ):
+        try:
+            verification = gateway.verify_payment(
+                transaction.express_pay_token or ""
+            )
+        except Exception:  # noqa: BLE001 - polling stays best-effort
+            logger.exception(
+                "ExpressPay status check failed for %s",
+                transaction.express_pay_ref,
+            )
+            verification = None
+        if verification is not None:
+            if verification.status == "failed":
+                transaction.mark_failed()
+                repository.update(transaction)
+            elif verification.status == "paid":
+                try:
+                    validate_payment_verification(transaction, verification)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "ExpressPay verification mismatch for %s",
+                        transaction.express_pay_ref,
+                    )
+                else:
+                    transaction.mark_success(paid_at=utcnow())
+                    repository.update(transaction)
+
+    if (
+        transaction.status is TransactionStatus.SUCCESS
+        and transaction.fulfillment_status is not FulfillmentStatus.DONE
+    ):
+        try:
+            fulfill_transaction(
+                transaction=transaction,
+                publisher=publisher,
+                repository=repository,
+            )
+        except Exception:  # noqa: BLE001 - the browser keeps polling
+            logger.exception(
+                "Voucher fulfillment retry failed for %s",
+                transaction.express_pay_ref,
+            )
+
+
+@router.get(
+    "/payment/status",
+    response_model=PaymentStatusResponse,
+    summary="Poll a paid checkout and auto-login once provisioned",
+)
+def payment_status(
+    request: Request,
+    response: Response,
+    payment_ref: str = Query(min_length=1, max_length=64),
+    payment_token: str = Query(min_length=8, max_length=512),
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+    devices=Depends(get_device_repository),
+    transactions: SqlAlchemyTransactionRepository = Depends(
+        get_finance_transaction_repository
+    ),
+    gateway: ExpressPayFinanceGateway = Depends(get_finance_payment_gateway),
+    publisher=Depends(get_payment_succeeded_publisher),
+) -> PaymentStatusResponse:
+    claims = verify_payment_return_token(payment_token)
+    if claims is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Payment status token is invalid or expired.",
+        )
+    if str(claims.get("reference") or "") != payment_ref:
+        raise HTTPException(status_code=403, detail="Payment reference mismatch.")
+    issued_ip = claims.get("ip")
+    client_ip = _client_ip(request)
+    if issued_ip and client_ip and str(issued_ip) != str(client_ip):
+        raise HTTPException(status_code=403, detail="Payment return IP mismatch.")
+
+    try:
+        token_mac = MacAddress(str(claims.get("mac") or ""))
+        token_branch_id = int(claims.get("branch_id") or 0)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=403, detail="Payment return token is invalid."
+        ) from exc
+    if token_branch_id <= 0:
+        raise HTTPException(status_code=403, detail="Payment return token is invalid.")
+
+    transaction = transactions.get_by_ref(payment_ref)
+    if transaction is None:
+        raise HTTPException(status_code=404, detail="Payment not found.")
+    if (
+        transaction.mac_address
+        and str(transaction.mac_address).upper() != token_mac.value.upper()
+    ):
+        raise HTTPException(status_code=403, detail="Payment return device mismatch.")
+
+    _refresh_paid_transaction(
+        transaction,
+        repository=transactions,
+        gateway=gateway,
+        publisher=publisher,
+    )
+
+    if transaction.status is TransactionStatus.FAILED:
+        return PaymentStatusResponse(
+            status="failed",
+            message="Payment was not completed. Please try again.",
+        )
+    if transaction.status is not TransactionStatus.SUCCESS:
+        return PaymentStatusResponse(status="pending")
+    if (
+        transaction.fulfillment_status is not FulfillmentStatus.DONE
+        or not transaction.voucher_id
+    ):
+        return PaymentStatusResponse(status="pending")
+
+    voucher = vouchers.get(transaction.voucher_id)
+    if voucher is None or voucher.id is None:
+        return PaymentStatusResponse(status="pending")
+    if int(voucher.branch_id) != token_branch_id:
+        raise HTTPException(status_code=403, detail="Payment return branch mismatch.")
+
+    active_mac = voucher.active_mac or token_mac
+    handoff_token = _issue_portal_session(
+        response=response,
+        vouchers=vouchers,
+        voucher_id=voucher.id,
+        mac=MacAddress(str(active_mac)),
+        branch_id=voucher.branch_id,
+        router_id=_resolve_router_id(devices, voucher.branch_id),
+        request=request,
+    )
+    return PaymentStatusResponse(
+        status="paid",
+        voucher_code=voucher.code.formatted,
+        expires_at=voucher.expires_at,
+        handoff_token=handoff_token,
     )
 
 
@@ -321,7 +934,7 @@ async def _read_raw_body(request: Request) -> bytes:
 def payment_webhook(
     request: Request,
     raw_body: bytes = Depends(_read_raw_body),
-    handler: ProcessPaymentWebhook = Depends(get_process_webhook_handler),
+    handler: ProcessWebhook = Depends(get_process_webhook_handler),
 ) -> WebhookResponse:
     result: ProcessWebhookResult = handler.execute(
         raw_body=raw_body, headers=dict(request.headers)
@@ -337,13 +950,21 @@ def payment_webhook(
 )
 def redeem(
     payload: RedeemRequest,
+    request: Request,
+    response: Response,
+    devices=Depends(get_device_repository),
     handler: RedeemVoucherHandler = Depends(get_redeem_handler),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     activity: VoucherTransactionRepository = Depends(
         get_voucher_transaction_repository
     ),
+    limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> RedeemResponse:
+    context = _require_portal_context(request, payload.portal_token)
+    mac = _context_mac(context)
+    context_branch_id = _context_branch_id(context)
+
     # Canonical form matches what the table stores; a malformed code is kept
     # as typed so the failed attempt is still visible on the Finance page.
     try:
@@ -351,14 +972,25 @@ def redeem(
     except VoucherCodeInvalid:
         canonical = payload.voucher_code
 
+    settings = get_settings()
+    _consume_or_raise(
+        limiter,
+        [public_redeem_mac_key(mac.value)],
+        limit=settings.public_redeem_rate_limit_attempts,
+        cooldown_seconds=settings.public_redeem_cooldown_seconds,
+    )
+
     prior = vouchers.get_by_code(canonical) if canonical else None
     plan = plans.get(prior.plan_id) if prior is not None else None
+    if prior is not None and int(prior.branch_id) != context_branch_id:
+        raise VoucherError("This voucher does not belong to this hotspot.")
 
     try:
         voucher = handler.handle(
             RedeemVoucherCommand(
                 voucher_code=payload.voucher_code,
-                mac_address=payload.mac_address,
+                mac_address=mac.value,
+                phone=payload.phone,
             )
         )
     except VoucherError as error:
@@ -367,7 +999,7 @@ def redeem(
             code=canonical,
             channel=CHANNEL_MANUAL,
             result=RESULT_FAILED,
-            mac_address=payload.mac_address,
+            mac_address=mac.value,
             voucher_id=prior.id if prior is not None else None,
             branch_id=prior.branch_id if prior is not None else None,
             plan_id=prior.plan_id if prior is not None else None,
@@ -386,15 +1018,149 @@ def redeem(
         code=voucher.code,
         channel=CHANNEL_MANUAL,
         result=RESULT_ALREADY_ACTIVE if already_active else RESULT_SUCCESS,
-        mac_address=payload.mac_address,
+        mac_address=mac.value,
         voucher_id=voucher.id,
         branch_id=voucher.branch_id,
         plan_id=voucher.plan_id,
         plan=plan,
+    )
+    handoff_token = _issue_portal_session(
+        response=response,
+        vouchers=vouchers,
+        voucher_id=voucher.id,
+        mac=mac,
+        branch_id=voucher.branch_id,
+        router_id=_resolve_router_id(devices, voucher.branch_id),
+        request=request,
     )
     return RedeemResponse(
         voucher_code=voucher.formatted_code,
         plan_id=voucher.plan_id,
         status=voucher.status,
         expires_at=voucher.expires_at,
+        handoff_token=handoff_token,
+    )
+
+
+def _require_trial_plan(plans: PlanRepository, plan_id: int) -> object:
+    plan = plans.get(plan_id)
+    if plan is None:
+        raise PlanNotFound("The selected plan is not available.")
+    if not plan.is_active:
+        raise PlanInactive()
+    if plan.plan_type.value != "FREE_TRIAL":
+        raise VoucherError("This plan is not a free trial.")
+    return plan
+
+
+@router.post(
+    "/trial/otp/request",
+    summary="Send a free-trial phone verification code",
+)
+def request_trial_otp(
+    payload: TrialOtpRequest,
+    request: Request,
+    plans: PlanRepository = Depends(get_plan_repository),
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+    sms=Depends(get_sms_gateway),
+) -> dict[str, bool]:
+    context = _require_portal_context(request, payload.portal_token)
+    mac = _context_mac(context)
+    context_branch_id = _context_branch_id(context)
+    plan = _require_trial_plan(plans, payload.plan_id)
+    if plan.branch_id != payload.branch_id or plan.branch_id != context_branch_id:
+        raise VoucherError("The selected trial does not belong to this branch.")
+    phone = normalise_phone_e164(payload.phone)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    vouchers.create_phone_otp(
+        phone=phone,
+        plan_id=plan.id,
+        branch_id=plan.branch_id,
+        mac_address=mac.value,
+        code=code,
+        expires_at=utcnow() + timedelta(minutes=10),
+    )
+    sms.send_otp(phone=phone, code=code, ttl_seconds=600)
+    return {"sent": True}
+
+
+@router.post(
+    "/trial/otp/verify",
+    summary="Verify a free-trial phone verification code",
+)
+def verify_trial_otp(
+    payload: TrialOtpVerifyRequest,
+    plans: PlanRepository = Depends(get_plan_repository),
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+) -> dict[str, bool]:
+    plan = _require_trial_plan(plans, payload.plan_id)
+    if plan.branch_id != payload.branch_id:
+        raise VoucherError("The selected trial does not belong to this branch.")
+    phone = normalise_phone_e164(payload.phone)
+    if not vouchers.verify_phone_otp(
+        phone=phone,
+        plan_id=plan.id,
+        branch_id=plan.branch_id,
+        code=payload.code.strip(),
+        now=utcnow(),
+    ):
+        raise VoucherError("Invalid or expired verification code.")
+    return {"verified": True}
+
+
+@router.post(
+    "/handoff",
+    response_model=HandoffResponse,
+    summary="Exchange a short-lived token for router credentials",
+)
+def handoff(
+    payload: HandoffRequest,
+    request: Request,
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
+    devices=Depends(get_device_repository),
+    adapter_factory=Depends(get_adapter_factory),
+) -> HandoffResponse:
+    session = verify_customer_token(
+        request.cookies.get(CUSTOMER_SESSION_COOKIE)
+    )
+    if session is None:
+        raise HTTPException(status_code=401, detail="Customer session required.")
+    issued_ip = session.get("ip")
+    client_ip = _client_ip(request)
+    if issued_ip and client_ip and str(issued_ip) != str(client_ip):
+        raise HTTPException(status_code=403, detail="Session IP mismatch.")
+    try:
+        canonical = VoucherCode(payload.voucher_code).value
+    except VoucherCodeInvalid as exc:
+        raise VoucherError("Voucher code is invalid.") from exc
+    voucher = vouchers.get_by_code(canonical)
+    if voucher is None:
+        raise VoucherError("Voucher code is invalid.")
+    if int(session.get("voucher_id") or 0) != int(voucher.id or 0):
+        raise HTTPException(status_code=403, detail="Session is for another voucher.")
+    if int(session.get("branch_id") or 0) != int(voucher.branch_id):
+        raise HTTPException(status_code=403, detail="Session branch mismatch.")
+    session_mac = str(session.get("mac") or "")
+    active_mac = str(voucher.active_mac) if voucher.active_mac is not None else ""
+    if not session_mac or session_mac.upper() != active_mac.upper():
+        raise HTTPException(status_code=403, detail="Session MAC mismatch.")
+    if not vouchers.consume_handoff_token(
+        token=payload.handoff_token, voucher_id=voucher.id, now=utcnow()
+    ):
+        raise HTTPException(status_code=403, detail="Handoff token is invalid or expired.")
+    voucher.ensure_radius_credentials()
+    branch = branches.get(voucher.branch_id)
+    # The browser must post to the router address on the client's own hotspot
+    # subnet; the device's management/tunnel IP is not reachable from the VLAN.
+    login_url = resolve_router_login_url(
+        branch=branch,
+        mac_address=active_mac or session_mac,
+        devices=devices,
+        adapter_factory=adapter_factory,
+    )
+    return HandoffResponse(
+        username=voucher.radius_username or voucher.code.value,
+        password=voucher.radius_password or "",
+        router_login_url=login_url,
     )

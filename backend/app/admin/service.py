@@ -66,7 +66,7 @@ class NormalisedIdentifier:
 def normalise_identifier(raw: str) -> NormalisedIdentifier:
     """Normalise once, before both the lookup and the rate-limit keying.
 
-    `ADMIN@Kojo.local ` and `admin@kojo.local` therefore share one lookup path
+    `ADMIN@hotspot.kubifa.local ` and `admin@hotspot.kubifa.local` therefore share one lookup path
     *and* one rate-limit bucket.
     """
     text = (raw or "").strip()

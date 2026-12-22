@@ -26,6 +26,7 @@ interface PlanCardProps {
  */
 export function PlanCard({ plan, onBuy, isBuying, canBuy }: PlanCardProps) {
   const deviceLabel = plan.max_devices === 1 ? 'Device' : 'Devices'
+  const isFreeTrial = plan.plan_type === 'FREE_TRIAL'
 
   return (
     <li className="flex flex-col gap-3 self-start rounded-xl bg-[var(--bg-soft)] md:py-5 p-4">
@@ -42,7 +43,9 @@ export function PlanCard({ plan, onBuy, isBuying, canBuy }: PlanCardProps) {
       </div>
 
       <p className="m-0 font-mono text-2xl font-bold leading-none text-[var(--accent)]">
-        {formatPrice(plan.price_minor, plan.currency)}
+        {isFreeTrial
+          ? 'FREE'
+          : formatPrice(plan.price_minor, plan.currency)}
       </p>
 
       <p className={`${styles.text.h4} !text-[var(--main-dark)] !text-[14px] md:!text-[16px] xl:!text-[18px]`}>{formatDuration(plan)}</p>
@@ -56,12 +59,18 @@ export function PlanCard({ plan, onBuy, isBuying, canBuy }: PlanCardProps) {
         {isBuying ? (
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
         ) : null}
-        {isBuying ? 'Starting checkout...' : `Buy ${plan.name}`}
+        {isBuying
+          ? isFreeTrial
+            ? 'Claiming trial...'
+            : 'Starting checkout...'
+          : isFreeTrial
+            ? 'Claim Free Trial'
+            : `Buy ${plan.name}`}
       </button>
 
       {!canBuy ? (
         <p className="m-0 text-[11px] text-[var(--muted)]">
-          Join the hotspot Wi-Fi to buy this bundle.
+          Join the hotspot Wi-Fi to {isFreeTrial ? 'claim' : 'buy'} this bundle.
         </p>
       ) : null}
     </li>

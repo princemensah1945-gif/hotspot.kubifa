@@ -30,6 +30,14 @@ class TemplateProtected(TemplateError):
     default_message = "Default hotspot templates cannot be deleted."
 
 
+class TemplateForbidden(TemplateError):
+    """This admin account is not allowed to edit hotspot templates."""
+
+    code = "template_forbidden"
+    http_status = 403
+    default_message = "You are not allowed to edit hotspot templates."
+
+
 class TemplateNameTaken(TemplateError):
     code = "template_name_taken"
     http_status = 409

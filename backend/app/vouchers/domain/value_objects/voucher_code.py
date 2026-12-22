@@ -1,13 +1,9 @@
 """VoucherCode value object.
 
-Codes use the fixed shape ``XXXX-XXXX-XXXX-YYYYY``: twelve random characters
-followed by a five-character *hidden username*. The username is what RADIUS
-authorizes; the customer only ever types the full code and the backend extracts
-the last block.
-
-Codes are stored canonically (uppercase alphanumerics, no separators) and are
-only *displayed* in 4-character groups. Users may type the separators back in;
-they are stripped before validation.
+Codes use the fixed shape ``XXXX-XXXX-XXXXX`` (13 alphanumeric characters).
+The full code is the public short code; RADIUS provisioning derives a separate
+long username/password pair from it. Codes are stored canonically without
+separators and displayed in 4-character groups.
 """
 
 from __future__ import annotations
@@ -20,11 +16,11 @@ from app.vouchers.domain.exceptions import VoucherCodeInvalid
 
 # Ambiguous glyphs (0/O, 1/I/L) are excluded from generated codes.
 _ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
-_BASE_LENGTH = 12
+_BASE_LENGTH = 8
 _USERNAME_LENGTH = 5
-# XXXX-XXXX-XXXX-YYYYY -> 12 + 5 alphanumeric characters.
+# XXXX-XXXX-XXXXX -> 4 + 4 + 5 alphanumeric characters.
 _DEFAULT_LENGTH = _BASE_LENGTH + _USERNAME_LENGTH
-_MIN_LENGTH = _USERNAME_LENGTH
+_MIN_LENGTH = _DEFAULT_LENGTH
 _MAX_LENGTH = 32
 _NOISE = re_compile(r"[^A-Za-z0-9]")
 
@@ -55,27 +51,20 @@ class VoucherCode:
 
     @classmethod
     def extract_hidden_username(cls, value: str) -> str:
-        """Return the last block (the RADIUS username) from a full code.
-
-        ``extract_hidden_username("YDA9-W3PT-XWX8-TTMM1") == "TTMM1"``.
-        """
+        """Backward-compatible helper; the full code is now the short code."""
         cleaned = _clean(value)
-        if len(cleaned) < _USERNAME_LENGTH:
+        if len(cleaned) < _MIN_LENGTH:
             raise VoucherCodeInvalid("Voucher code is too short.")
-        return cleaned[-_USERNAME_LENGTH:]
+        return cleaned
 
     @property
     def hidden_username(self) -> str:
-        """The last five characters, used as the RADIUS authorization key."""
-        return self.value[-_USERNAME_LENGTH:]
+        """Legacy alias; RADIUS uses the long credential in Voucher."""
+        return self.value
 
     @property
     def formatted(self) -> str:
-        """`ABCD1234EFGH56789` -> `ABCD-1234-EFGH-56789`.
-
-        The last five characters stay together: they are the hidden RADIUS
-        username and must read as one block.
-        """
+        """`K7Q29F3MABCDE` -> `K7Q2-9F3M-ABCDE`."""
         if len(self.value) > _BASE_LENGTH:
             base = "-".join(
                 self.value[index : index + 4]

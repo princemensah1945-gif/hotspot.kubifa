@@ -10,7 +10,7 @@ export function LoginForm() {
   const isLocked = form.isSubmitting || form.retryAfter > 0
 
   return (
-    <form className="grid gap-4" onSubmit={form.submit} noValidate >
+    <form className="grid gap-4 bg-transparent " onSubmit={form.submit} noValidate >
       <div className="grid gap-1.5">
         <label className={styles.form.label} htmlFor="login-identifier">
           Email or phone
@@ -21,7 +21,7 @@ export function LoginForm() {
           type="text"
           autoComplete="username"
           autoFocus
-          className={`${styles.form.input} block w-full`}
+          className={`${styles.form.input} block w-full !bg-transparent backdrop-blur-md`}
           value={form.identifier}
           onChange={(event) => form.setIdentifier(event.target.value)}
           aria-invalid={Boolean(form.fieldErrors.identifier)}
@@ -45,7 +45,7 @@ export function LoginForm() {
             name="password"
             type={showPassword ? 'text' : 'password'}
             autoComplete="current-password"
-            className={`${styles.form.input} block w-full pr-11`}
+            className={`${styles.form.input} block w-full pr-11 !bg-transparent backdrop-blur-md`}
             value={form.password}
             onChange={(event) => form.setPassword(event.target.value)}
             aria-invalid={Boolean(form.fieldErrors.password)}

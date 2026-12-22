@@ -50,6 +50,27 @@ export function PlanTable({
       ),
     },
     {
+      key: 'type',
+      header: 'Type',
+      render: (plan) => {
+        const isFreeTrial = plan.plan_type === 'FREE_TRIAL'
+        const badge = (
+          <StatusBadge
+            label={isFreeTrial ? 'FREE ' : 'PAID'}
+            tone={isFreeTrial ? 'pending' : 'active'}
+          />
+        )
+        return (
+          <span
+            className="inline-flex cursor-help"
+            title={isFreeTrial ? '1 claim / phone & MAC' : undefined}
+          >
+            {badge}
+          </span>
+        )
+      },
+    },
+    {
       key: 'price',
       header: 'Price',
       render: (plan) => (
@@ -60,7 +81,23 @@ export function PlanTable({
       key: 'duration',
       header: 'Duration',
       render: (plan) => (
-        <span className={styles.table.cellActive}>{formatDuration(plan)}</span>
+        <div className="flex flex-col items-start gap-0.5">
+          <span className={styles.table.cellActive}>{formatDuration(plan)}</span>
+          <span className={`${styles.table.cellMuted} text-[11px]`}>
+            Valid {plan.expiry_days} day{plan.expiry_days === 1 ? '' : 's'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'idle_timeout',
+      header: 'Idle Timeout',
+      render: (plan) => (
+        <span className={styles.table.cellActive}>
+          {plan.idle_timeout_minutes !== null
+            ? `${plan.idle_timeout_minutes}m`
+            : '—'}
+        </span>
       ),
     },
     {
@@ -74,10 +111,53 @@ export function PlanTable({
       key: 'speed',
       header: 'Speed',
       render: (plan) => (
-        <span className={styles.table.cellActive}>
-          {plan.upload_speed_mbps}↑ / {plan.download_speed_mbps}↓ Mbps
-        </span>
+        <div className="flex flex-col items-start gap-0.5">
+          <span className={styles.table.cellActive}>
+            {plan.upload_speed_mbps}↑ / {plan.download_speed_mbps}↓ Mbps
+          </span>
+          {plan.burst_enabled ? (
+            <span className={`${styles.table.cellMuted} text-[11px]`}>
+              {plan.burst_multiplier
+                ? `Burst ${plan.burst_multiplier}x`
+                : 'Burst'}{' '}
+              · {plan.burst_upload_mbps ?? plan.upload_speed_mbps}↑ /{' '}
+              {plan.burst_download_mbps ?? plan.download_speed_mbps}↓ Mbps
+            </span>
+          ) : null}
+        </div>
       ),
+    },
+    {
+      key: 'data_cap',
+      header: 'Data Cap / FUP',
+      render: (plan) => {
+        const cap =
+          plan.data_limit_gb === null
+            ? { label: 'Unlimited', className: styles.table.cellMuted }
+            : { label: `${plan.data_limit_gb} GB`, className: styles.table.cellActive }
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <span className="whitespace-nowrap">
+              <span className={cap.className}>{cap.label}</span>
+              <span className={styles.table.cellMuted}> / </span>
+              {plan.fup_enabled ? (
+                <span className={styles.table.cellActive}>
+                  FUP @ {plan.fup_trigger_gb ?? '—'} GB
+                </span>
+              ) : (
+                <span className={styles.table.cellMuted}>-</span>
+              )}
+            </span>
+            {plan.fup_enabled ? (
+              <StatusBadge
+                label={`Throttled to ${plan.fup_reduced_upload_mbps ?? '—'}↑/${plan.fup_reduced_download_mbps ?? '—'}↓ Mbps`}
+                tone="pending"
+                className="!normal-case whitespace-nowrap"
+              />
+            ) : null}
+          </div>
+        )
+      },
     },
     {
       key: 'status',
@@ -137,7 +217,7 @@ export function PlanTable({
       loadingRows={4}
       limit={10}
       rowClassName="transition hover:bg-[var(--bg-soft)]"
-      tableClassName="min-w-[900px]"
+      tableClassName="min-w-[1120px]"
       title={title}
       actions={actions}
       notice={notice}

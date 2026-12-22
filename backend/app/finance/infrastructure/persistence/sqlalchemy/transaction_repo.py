@@ -8,7 +8,11 @@ from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.finance.domain.entities.transaction import Transaction, TransactionStatus
+from app.finance.domain.entities.transaction import (
+    FulfillmentStatus,
+    Transaction,
+    TransactionStatus,
+)
 from app.finance.domain.exceptions import DuplicateTransaction, TransactionNotFound
 from app.finance.domain.value_objects.money import Money
 from app.finance.infrastructure.persistence.sqlalchemy.models import (
@@ -32,6 +36,11 @@ class SqlAlchemyTransactionRepository:
             phone=transaction.phone,
             express_pay_token=transaction.express_pay_token,
             paid_at=transaction.paid_at,
+            fulfillment_status=transaction.fulfillment_status.value,
+            voucher_id=transaction.voucher_id,
+            fulfilled_at=transaction.fulfilled_at,
+            fulfillment_attempts=transaction.fulfillment_attempts,
+            last_fulfillment_error=transaction.last_fulfillment_error,
         )
         self._session.add(model)
         try:
@@ -54,6 +63,11 @@ class SqlAlchemyTransactionRepository:
         model.plan_id = transaction.plan_id
         model.phone = transaction.phone
         model.express_pay_token = transaction.express_pay_token
+        model.fulfillment_status = transaction.fulfillment_status.value
+        model.voucher_id = transaction.voucher_id
+        model.fulfilled_at = transaction.fulfilled_at
+        model.fulfillment_attempts = transaction.fulfillment_attempts
+        model.last_fulfillment_error = transaction.last_fulfillment_error
         self._session.flush()
         return _to_entity(model)
 
@@ -67,6 +81,14 @@ class SqlAlchemyTransactionRepository:
             select(TransactionModel).where(
                 TransactionModel.express_pay_ref == express_pay_ref
             )
+        ).scalar_one_or_none()
+        return _to_entity(model) if model is not None else None
+
+    def get_by_ref_for_update(self, express_pay_ref: str) -> Transaction | None:
+        model = self._session.execute(
+            select(TransactionModel)
+            .where(TransactionModel.express_pay_ref == express_pay_ref)
+            .with_for_update()
         ).scalar_one_or_none()
         return _to_entity(model) if model is not None else None
 
@@ -229,6 +251,25 @@ class SqlAlchemyTransactionRepository:
                 )
                 .order_by(TransactionModel.created_at.asc())
                 .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+            .scalars()
+            .all()
+        )
+        return [_to_entity(row) for row in rows]
+
+    def unfulfilled_success(self, *, limit: int) -> list[Transaction]:
+        rows = (
+            self._session.execute(
+                select(TransactionModel)
+                .where(
+                    TransactionModel.status == TransactionStatus.SUCCESS.value,
+                    TransactionModel.fulfillment_status
+                    != FulfillmentStatus.DONE.value,
+                )
+                .order_by(TransactionModel.created_at.asc())
+                .limit(limit)
+                .with_for_update(skip_locked=True)
             )
             .scalars()
             .all()
@@ -249,4 +290,9 @@ def _to_entity(model: TransactionModel) -> Transaction:
         paid_at=model.paid_at,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        fulfillment_status=FulfillmentStatus(model.fulfillment_status),
+        voucher_id=model.voucher_id,
+        fulfilled_at=model.fulfilled_at,
+        fulfillment_attempts=model.fulfillment_attempts,
+        last_fulfillment_error=model.last_fulfillment_error,
     )

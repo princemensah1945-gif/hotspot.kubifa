@@ -22,6 +22,12 @@ class VoucherTransactionRepository(Protocol):
         """
         ...
 
+    def get_success_by_payment_ref(
+        self, payment_ref: str
+    ) -> VoucherTransaction | None:
+        """Return the SUCCESS audit row for a payment reference, if any."""
+        ...
+
     def list(
         self,
         *,

@@ -18,6 +18,7 @@ const EMPTY_SUMMARY: VoucherSummary = {
   locked: 0,
   used: 0,
   void: 0,
+  expired: 0,
 }
 
 function isAbortError(error: unknown): boolean {

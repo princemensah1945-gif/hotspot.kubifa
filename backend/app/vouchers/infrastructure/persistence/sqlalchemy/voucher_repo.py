@@ -6,16 +6,21 @@ read-then-write race staying benign.
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.shared.clock import utcnow
+from app.shared.crypto import get_secret_box
 from app.vouchers.domain.entities.voucher import BillingCycle, Voucher, VoucherStatus
 from app.vouchers.domain.entities.voucher_batch import VoucherBatch
 from app.vouchers.domain.exceptions import (
+    TrialAlreadyClaimed,
     VoucherLocked,
     VoucherNotFound,
     VoucherNotVoidable,
@@ -23,7 +28,10 @@ from app.vouchers.domain.exceptions import (
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
+    TrialClaimModel,
+    TrialPhoneOtpModel,
     VoucherBatchModel,
+    VoucherHandoffTokenModel,
     VoucherModel,
 )
 
@@ -63,14 +71,43 @@ class SqlAlchemyVoucherRepository:
                     batch_id=batch_model.id,
                     plan_id=voucher.plan_id,
                     code=voucher.code.value,
-                    hidden_username=voucher.hidden_username,
+                    hidden_username=voucher.radius_username or voucher.code.value,
+                    radius_username=voucher.radius_username,
+                    radius_password_encrypted=(
+                        get_secret_box().encrypt(voucher.radius_password)
+                        if voucher.radius_password
+                        else None
+                    ),
                     status=voucher.status,
                     mac_address=None,
+                    trial_expires_at=voucher.trial_expires_at,
+                    deactivated_at=voucher.deactivated_at,
+                    after_trial_policy=voucher.after_trial_policy,
                     billing_cycle=voucher.billing_cycle.value,
                     duration=voucher.duration,
+                    expiry_days=voucher.expiry_days,
                     upload_speed_mbps=voucher.upload_speed_mbps,
                     download_speed_mbps=voucher.download_speed_mbps,
                     max_devices=voucher.max_devices,
+                    plan_type=voucher.plan_type.value,
+                    idle_timeout_minutes=voucher.idle_timeout_minutes,
+                    data_limit_gb=voucher.data_limit_gb,
+                    burst_enabled=voucher.burst_enabled,
+                    burst_multiplier=voucher.burst_multiplier,
+                    burst_upload_mbps=voucher.burst_upload_mbps,
+                    burst_download_mbps=voucher.burst_download_mbps,
+                    burst_threshold_upload_mbps=(
+                        voucher.burst_threshold_upload_mbps
+                    ),
+                    burst_threshold_download_mbps=(
+                        voucher.burst_threshold_download_mbps
+                    ),
+                    burst_time_seconds=voucher.burst_time_seconds,
+                    fup_enabled=voucher.fup_enabled,
+                    fup_trigger_gb=voucher.fup_trigger_gb,
+                    fup_reduced_upload_mbps=voucher.fup_reduced_upload_mbps,
+                    fup_reduced_download_mbps=voucher.fup_reduced_download_mbps,
+                    fup_throttled_at=voucher.fup_throttled_at,
                     created_at=now,
                     updated_at=now,
                 )
@@ -83,8 +120,27 @@ class SqlAlchemyVoucherRepository:
 
         return batch, vouchers
 
+    def used_session_seconds(self, username: str) -> int:
+        """Total accounted session seconds for a RADIUS username."""
+        value = self._session.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(acctsessiontime), 0)
+                  FROM radacct
+                 WHERE username = :username
+                """
+            ),
+            {"username": username},
+        ).scalar_one()
+        return max(0, int(value or 0))
+
     def mark_used(
-        self, voucher_id: int, *, activated_at: datetime, expires_at: datetime
+        self,
+        voucher_id: int,
+        *,
+        activated_at: datetime,
+        expires_at: datetime,
+        trial_expires_at: datetime | None = None,
     ) -> Voucher:
         result = self._session.execute(
             update(VoucherModel)
@@ -96,6 +152,7 @@ class SqlAlchemyVoucherRepository:
                 status=VoucherStatus.USED,
                 used_at=activated_at,
                 expires_at=expires_at,
+                trial_expires_at=trial_expires_at,
                 updated_at=activated_at,
             )
         )
@@ -234,6 +291,10 @@ class SqlAlchemyVoucherRepository:
         model = self._session.get(VoucherModel, voucher_id)
         return _to_entity(model) if model is not None else None
 
+    def get_by_id(self, voucher_id: int) -> Voucher | None:
+        model = self._session.get(VoucherModel, voucher_id)
+        return _to_entity(model) if model is not None else None
+
     def get_by_code(self, code: str) -> Voucher | None:
         model = self._session.execute(
             select(VoucherModel).where(VoucherModel.code == code)
@@ -323,6 +384,7 @@ class SqlAlchemyVoucherRepository:
             "LOCKED": counts.get("LOCKED", 0),
             "USED": counts.get("USED", 0),
             "VOID": counts.get("VOID", 0),
+            "EXPIRED": counts.get("EXPIRED", 0),
         }
 
     def count_available(self, plan_id: int) -> int:
@@ -336,6 +398,210 @@ class SqlAlchemyVoucherRepository:
                 )
             ).scalar_one()
         )
+
+    # ------------------------------------------------------- trial claims ---
+    def trial_claim_exists(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int | None = None,
+        mac_address: str,
+        phone: str | None = None,
+        exclude_voucher_id: int | None = None,
+    ) -> bool:
+        identity = [TrialClaimModel.mac_address == mac_address]
+        if phone:
+            identity.append(TrialClaimModel.phone == phone)
+        conditions: list[Any] = [
+            TrialClaimModel.plan_id == plan_id,
+            or_(*identity),
+        ]
+        if branch_id is not None:
+            conditions.append(TrialClaimModel.branch_id == branch_id)
+        if exclude_voucher_id is not None:
+            conditions.append(
+                or_(
+                    TrialClaimModel.voucher_id.is_(None),
+                    TrialClaimModel.voucher_id != exclude_voucher_id,
+                )
+            )
+        return (
+            self._session.execute(
+                select(TrialClaimModel.id).where(*conditions).limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+
+    def reserve_trial_claim(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        voucher_id: int,
+        mac_address: str,
+        phone: str,
+        claimed_at: datetime,
+        trial_expires_at: datetime | None = None,
+        after_trial_policy: str = "CUT_OFF",
+    ) -> None:
+        """Insert a trial claim before provisioning; unique keys are atomic."""
+        try:
+            with self._session.begin_nested():
+                self._session.add(
+                    TrialClaimModel(
+                        plan_id=plan_id,
+                        branch_id=branch_id,
+                        voucher_id=voucher_id,
+                        mac_address=mac_address,
+                        phone=phone,
+                        trial_expires_at=trial_expires_at,
+                        after_trial_policy=after_trial_policy,
+                        claimed_at=claimed_at,
+                    )
+                )
+                self._session.flush()
+        except IntegrityError as exc:
+            raise TrialAlreadyClaimed() from exc
+
+    def release_trial_claim(self, *, voucher_id: int) -> None:
+        self._session.execute(
+            delete(TrialClaimModel).where(TrialClaimModel.voucher_id == voucher_id)
+        )
+
+    def record_trial_claim(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        voucher_id: int,
+        mac_address: str,
+        phone: str,
+        claimed_at: datetime,
+        trial_expires_at: datetime | None = None,
+        after_trial_policy: str = "CUT_OFF",
+    ) -> None:
+        self.reserve_trial_claim(
+            plan_id=plan_id,
+            branch_id=branch_id,
+            voucher_id=voucher_id,
+            mac_address=mac_address,
+            phone=phone,
+            claimed_at=claimed_at,
+            trial_expires_at=trial_expires_at,
+            after_trial_policy=after_trial_policy,
+        )
+
+    def count_trial_claims_since(
+        self, *, plan_id: int, branch_id: int, since: datetime
+    ) -> int:
+        return int(
+            self._session.execute(
+                select(func.count())
+                .select_from(TrialClaimModel)
+                .where(
+                    TrialClaimModel.plan_id == plan_id,
+                    TrialClaimModel.branch_id == branch_id,
+                    TrialClaimModel.claimed_at >= since,
+                )
+            ).scalar_one()
+        )
+
+    # ------------------------------------------------------- handoff/OTP ----
+    def create_handoff_token(
+        self, *, voucher_id: int, expires_at: datetime
+    ) -> str:
+        token = secrets.token_urlsafe(24)
+        self._session.add(
+            VoucherHandoffTokenModel(
+                token=token,
+                voucher_id=voucher_id,
+                expires_at=expires_at,
+            )
+        )
+        self._session.flush()
+        return token
+
+    def consume_handoff_token(
+        self, *, token: str, voucher_id: int, now: datetime
+    ) -> bool:
+        result = self._session.execute(
+            update(VoucherHandoffTokenModel)
+            .where(
+                VoucherHandoffTokenModel.token == token,
+                VoucherHandoffTokenModel.voucher_id == voucher_id,
+                VoucherHandoffTokenModel.used_at.is_(None),
+                VoucherHandoffTokenModel.expires_at > now,
+            )
+            .values(used_at=now)
+        )
+        return result.rowcount == 1
+
+    def create_phone_otp(
+        self,
+        *,
+        phone: str,
+        plan_id: int,
+        branch_id: int,
+        mac_address: str | None,
+        code: str,
+        expires_at: datetime,
+    ) -> None:
+        self._session.add(
+            TrialPhoneOtpModel(
+                phone=phone,
+                plan_id=plan_id,
+                branch_id=branch_id,
+                mac_address=mac_address,
+                code_hash=hashlib.sha256(code.encode()).hexdigest(),
+                expires_at=expires_at,
+            )
+        )
+        self._session.flush()
+
+    def verify_phone_otp(
+        self,
+        *,
+        phone: str,
+        plan_id: int,
+        branch_id: int,
+        code: str,
+        now: datetime,
+    ) -> bool:
+        code_hash = hashlib.sha256(code.encode()).hexdigest()
+        row = self._session.execute(
+            select(TrialPhoneOtpModel)
+            .where(
+                TrialPhoneOtpModel.phone == phone,
+                TrialPhoneOtpModel.plan_id == plan_id,
+                TrialPhoneOtpModel.branch_id == branch_id,
+                TrialPhoneOtpModel.code_hash == code_hash,
+                TrialPhoneOtpModel.expires_at > now,
+                TrialPhoneOtpModel.verified_at.is_(None),
+            )
+            .order_by(TrialPhoneOtpModel.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        row.verified_at = now
+        self._session.flush()
+        return True
+
+    def phone_is_verified(
+        self, *, phone: str, plan_id: int, branch_id: int, now: datetime
+    ) -> bool:
+        row = self._session.execute(
+            select(TrialPhoneOtpModel.id)
+            .where(
+                TrialPhoneOtpModel.phone == phone,
+                TrialPhoneOtpModel.plan_id == plan_id,
+                TrialPhoneOtpModel.branch_id == branch_id,
+                TrialPhoneOtpModel.verified_at.is_not(None),
+                TrialPhoneOtpModel.expires_at > now,
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        return row is not None
 
     # ------------------------------------------------------------ internal --
     def _fresh(self, voucher_id: int) -> Voucher:
@@ -375,6 +641,16 @@ def _filters(
         filters.append(VoucherModel.status == status)
     if batch_id is not None:
         filters.append(VoucherModel.batch_id == batch_id)
+    # Expired/deactivated trials are hidden from admin voucher lists/exports.
+    filters.append(
+        or_(
+            VoucherModel.plan_type != "FREE_TRIAL",
+            and_(
+                VoucherModel.status != VoucherStatus.EXPIRED,
+                VoucherModel.deactivated_at.is_(None),
+            ),
+        )
+    )
     return filters
 
 
@@ -384,6 +660,14 @@ def _to_entity(model: VoucherModel) -> Voucher:
         if isinstance(model.status, VoucherStatus)
         else VoucherStatus(str(model.status))
     )
+    radius_password = None
+    if model.radius_password_encrypted:
+        try:
+            radius_password = get_secret_box().decrypt(
+                model.radius_password_encrypted
+            )
+        except Exception:  # noqa: BLE001 - legacy/corrupt row; regenerate below
+            radius_password = None
     return Voucher(
         id=model.id,
         code=VoucherCode(model.code),
@@ -392,9 +676,30 @@ def _to_entity(model: VoucherModel) -> Voucher:
         status=status,
         billing_cycle=BillingCycle(model.billing_cycle),
         duration=model.duration,
+        expiry_days=int(model.expiry_days or 30),
         upload_speed_mbps=model.upload_speed_mbps,
         download_speed_mbps=model.download_speed_mbps,
         max_devices=model.max_devices,
+        plan_type=model.plan_type or "PAID",
+        after_trial_policy=model.after_trial_policy or "CUT_OFF",
+        trial_expires_at=model.trial_expires_at,
+        deactivated_at=model.deactivated_at,
+        radius_username=model.radius_username,
+        radius_password=radius_password,
+        idle_timeout_minutes=model.idle_timeout_minutes,
+        data_limit_gb=model.data_limit_gb,
+        burst_enabled=bool(model.burst_enabled),
+        burst_multiplier=model.burst_multiplier,
+        burst_upload_mbps=model.burst_upload_mbps,
+        burst_download_mbps=model.burst_download_mbps,
+        burst_threshold_upload_mbps=model.burst_threshold_upload_mbps,
+        burst_threshold_download_mbps=model.burst_threshold_download_mbps,
+        burst_time_seconds=model.burst_time_seconds,
+        fup_enabled=bool(model.fup_enabled),
+        fup_trigger_gb=model.fup_trigger_gb,
+        fup_reduced_upload_mbps=model.fup_reduced_upload_mbps,
+        fup_reduced_download_mbps=model.fup_reduced_download_mbps,
+        fup_throttled_at=model.fup_throttled_at,
         batch_id=model.batch_id,
         active_mac=(
             MacAddress(model.mac_address) if model.mac_address else None

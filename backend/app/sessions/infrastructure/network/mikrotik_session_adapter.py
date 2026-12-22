@@ -26,7 +26,7 @@ from app.sessions.domain.services.session_service import (
     SessionRouterPort,
 )
 
-_COMMENT_PREFIX = "Kojo Connect"
+_COMMENT_PREFIX = "hotspot.kubifa Connect"
 
 
 class MikroTikSessionAdapter:

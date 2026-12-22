@@ -15,6 +15,7 @@ const DEVICE_STATUS_TONES: Record<BranchDeviceStatus, StatusTone> = {
   UNKNOWN: 'unknown',
 }
 
+
 export interface BranchTableProps {
   branches: Branch[]
   isLoading: boolean
@@ -82,6 +83,42 @@ export function BranchTable({
         ),
     },
     {
+      key: 'hotspot_subnets',
+      header: 'Hotspot Subnets',
+      render: (branch) => {
+        const subnets = branch.hotspot_subnets
+        if (subnets.length === 0) {
+          return <StatusBadge label="Unknown" tone="unknown" />
+        }
+        const visible = subnets.slice(0, 3)
+        const remaining = subnets.slice(3)
+        return (
+          <div
+            className="flex flex-col items-start gap-0.5"
+            title={subnets.join('\n')}
+          >
+            {visible.map((subnet) => (
+              <span
+                key={subnet}
+                className="font-mono text-xs font-semibold text-[var(--main-dark)]"
+              >
+                {subnet}
+              </span>
+            ))}
+            {remaining.length > 0 ? (
+              <span
+                className="cursor-help font-mono text-xs font-bold leading-none text-[var(--muted)]"
+                title={remaining.join('\n')}
+                aria-label={`More hotspot subnets: ${remaining.join(', ')}`}
+              >
+                …
+              </span>
+            ) : null}
+          </div>
+        )
+      },
+    },
+    {
       key: 'capacity',
       header: 'Capacity',
       render: (branch) => {
@@ -101,6 +138,50 @@ export function BranchTable({
               <div
                 className="h-full rounded-full bg-[var(--accent)] transition-[width]"
                 style={{ width: `${usage.percent}%` }}
+              />
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      key: 'free_trial',
+      header: 'Claims / Daily Trial Cap',
+      render: (branch) => {
+        if (
+          branch.free_trial_daily_cap === null ||
+          branch.free_trial_claims === null
+        ) {
+          return <StatusBadge label="Unknown" tone="unknown" />
+        }
+        const cap = Math.max(1, branch.free_trial_daily_cap)
+        const percent = Math.min(
+          100,
+          Math.round((branch.free_trial_claims / cap) * 100),
+        )
+        const isActive = branch.free_trial_status === 'ACTIVE'
+        return (
+          <div className="min-w-[125px]">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span
+                className={`font-mono font-semibold ${
+                  isActive
+                    ? 'text-[var(--main-dark)]'
+                    : 'text-[var(--muted)]'
+                }`}
+              >
+                {branch.free_trial_claims}/{branch.free_trial_daily_cap}
+              </span>
+              <span className="text-[var(--muted)]">{percent}%</span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-soft)]">
+              <div
+                className={`h-full rounded-full transition-[width] ${
+                  isActive
+                    ? 'bg-[var(--success)]'
+                    : 'bg-[var(--muted)]'
+                }`}
+                style={{ width: `${percent}%` }}
               />
             </div>
           </div>
@@ -176,7 +257,7 @@ export function BranchTable({
       loadingRows={4}
       limit={10}
       rowClassName="transition hover:bg-[var(--bg-soft)]"
-      tableClassName="min-w-[900px]"
+      tableClassName="min-w-[1200px]"
       title={title}
       actions={actions}
       notice={notice}

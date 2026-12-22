@@ -46,6 +46,7 @@ class GenerateSaleVoucherHandler:
         vouchers: VoucherRepository,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
+        self._plans = plans
         self._vouchers = vouchers
         self._clock = clock
         # A sale mints exactly one voucher, never a batch.
@@ -54,12 +55,15 @@ class GenerateSaleVoucherHandler:
         )
 
     def ensure_stock(self, plan_id: int) -> bool:
-        """Mint one voucher when `plan_id` has none.
+        """Mint one paid voucher when `plan_id` has none."""
+        plan = self._plans.get(plan_id)
+        if plan is not None and plan.plan_type.value == "FREE_TRIAL":
+            from app.vouchers.domain.exceptions import VouchersSoldOut
 
-        Returns True when this call created a voucher. The Redis lock keeps a
-        burst of simultaneous clicks from minting one voucher each: the loser
-        uses the stock the winner created instead.
-        """
+            raise VouchersSoldOut(
+                "Free-trial stock is not minted automatically; pre-create a "
+                "capped trial batch from the admin registry."
+            )
         if self._vouchers.count_available(plan_id) > 0:
             return False
 

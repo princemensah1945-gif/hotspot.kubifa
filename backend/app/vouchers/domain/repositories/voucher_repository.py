@@ -28,6 +28,8 @@ class VoucherRepository(Protocol):
 
     def get_by_code(self, code: str) -> Voucher | None: ...
 
+    def get_by_id(self, voucher_id: int) -> Voucher | None: ...
+
     def hidden_username_exists(self, hidden_username: str) -> bool:
         """Whether the RADIUS username is already used by another voucher."""
         ...
@@ -65,6 +67,94 @@ class VoucherRepository(Protocol):
         """Number of UNUSED vouchers for a plan (inventory check)."""
         ...
 
+    def trial_claim_exists(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int | None = None,
+        mac_address: str,
+        phone: str | None = None,
+        exclude_voucher_id: int | None = None,
+    ) -> bool:
+        """Whether a free trial was already claimed by this phone/MAC."""
+        ...
+
+    def reserve_trial_claim(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        voucher_id: int,
+        mac_address: str,
+        phone: str,
+        claimed_at: datetime,
+        trial_expires_at: datetime | None = None,
+        after_trial_policy: str = "CUT_OFF",
+    ) -> None:
+        """Atomically reserve a trial claim before RADIUS provisioning."""
+        ...
+
+    def release_trial_claim(self, *, voucher_id: int) -> None:
+        """Remove a trial claim when provisioning rolls back."""
+        ...
+
+    def count_trial_claims_since(
+        self, *, plan_id: int, branch_id: int, since: datetime
+    ) -> int:
+        ...
+
+    def phone_is_verified(
+        self, *, phone: str, plan_id: int, branch_id: int, now: datetime
+    ) -> bool:
+        ...
+
+    def create_phone_otp(
+        self,
+        *,
+        phone: str,
+        plan_id: int,
+        branch_id: int,
+        mac_address: str | None,
+        code: str,
+        expires_at: datetime,
+    ) -> None:
+        ...
+
+    def verify_phone_otp(
+        self,
+        *,
+        phone: str,
+        plan_id: int,
+        branch_id: int,
+        code: str,
+        now: datetime,
+    ) -> bool:
+        ...
+
+    def create_handoff_token(
+        self, *, voucher_id: int, expires_at: datetime
+    ) -> str:
+        ...
+
+    def consume_handoff_token(
+        self, *, token: str, voucher_id: int, now: datetime
+    ) -> bool:
+        ...
+
+    def record_trial_claim(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        voucher_id: int,
+        mac_address: str,
+        phone: str,
+        claimed_at: datetime,
+        trial_expires_at: datetime | None = None,
+        after_trial_policy: str = "CUT_OFF",
+    ) -> None:
+        ...
+
     def claim_by_code(
         self,
         *,
@@ -87,8 +177,17 @@ class VoucherRepository(Protocol):
         """Atomically claim any available voucher for a plan, or return None."""
         ...
 
+    def used_session_seconds(self, username: str) -> int:
+        """Total accounted session seconds for a RADIUS username."""
+        ...
+
     def mark_used(
-        self, voucher_id: int, *, activated_at: datetime, expires_at: datetime
+        self,
+        voucher_id: int,
+        *,
+        activated_at: datetime,
+        expires_at: datetime,
+        trial_expires_at: datetime | None = None,
     ) -> Voucher:
         """Transition LOCKED -> USED."""
         ...

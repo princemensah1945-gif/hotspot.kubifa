@@ -24,15 +24,29 @@ from app.shared.clock import utcnow
 
 
 class SqlAlchemyReachabilityRepository(ReachabilityRepository):
-    def mark_reachable(self, device_id: int, at: datetime | None = None) -> None:
-        self._record(device_id, ACTIVE, at or utcnow())
+    def mark_reachable(
+        self,
+        device_id: int,
+        at: datetime | None = None,
+        latency_ms: int | None = None,
+    ) -> None:
+        self._record(device_id, ACTIVE, at or utcnow(), latency_ms=latency_ms)
 
     def mark_unreachable(self, device_id: int, at: datetime | None = None) -> None:
         self._record(device_id, UNREACHABLE, at or utcnow())
 
     # ---------------------------------------------------------------- helper --
     @staticmethod
-    def _record(device_id: int, status: str, at: datetime) -> None:
+    def _record(
+        device_id: int,
+        status: str,
+        at: datetime,
+        *,
+        latency_ms: int | None = None,
+    ) -> None:
+        values: dict[str, object] = {"status": status, "last_check": at}
+        if latency_ms is not None:
+            values["latency_ms"] = max(0, int(latency_ms))
         with session_scope() as session:
             session.execute(
                 update(DeviceModel)
@@ -40,5 +54,5 @@ class SqlAlchemyReachabilityRepository(ReachabilityRepository):
                     DeviceModel.id == device_id,
                     DeviceModel.status != INACTIVE,
                 )
-                .values(status=status, last_check=at)
+                .values(**values)
             )

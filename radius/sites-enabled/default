@@ -1,5 +1,5 @@
 ##############################################################################
-# Kojo's Hotspot - FreeRADIUS default virtual server
+# hotspot.kubifa - FreeRADIUS default virtual server
 #
 # Repo path   : radius/sites-enabled/default
 # Mounted at  : /etc/freeradius/sites-available/default

@@ -33,6 +33,26 @@ class DeviceHostAlreadyRegistered(DeviceError):
     default_message = "A device with this host IP is already registered."
 
 
+class NoRouterConfigured(DeviceError):
+    code = "no_router_configured"
+    http_status = 409
+    default_message = "No router is configured"
+
+
+class InfrastructureDeviceNotFound(DeviceError):
+    code = "infrastructure_device_not_found"
+    http_status = 404
+    default_message = "Infrastructure device not found."
+
+
+class StaticIpAlreadyAssigned(DeviceError):
+    code = "static_ip_taken"
+    http_status = 409
+    default_message = (
+        "That static IP is already assigned to another infrastructure device."
+    )
+
+
 class DeviceConnectError(DeviceError):
     """TCP/HTTP layer unreachable - step 1 or the transport died."""
 

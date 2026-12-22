@@ -14,6 +14,7 @@ function statusTone(status: VoucherStatus): StatusTone {
     case 'USED':
       return 'inactive'
     case 'VOID':
+    case 'EXPIRED':
       return 'danger'
   }
 }

@@ -54,7 +54,16 @@ class VoucherPaymentSucceededHandler:
         self._mint = mint
         self._activity = activity
 
-    def publish(self, event: PaymentSucceededEvent) -> None:
+    def publish(self, event: PaymentSucceededEvent) -> int | None:
+        existing = self._existing_success(event.reference)
+        if existing is not None:
+            logger.info(
+                "Payment %s already fulfilled by voucher %s; skipping.",
+                event.reference,
+                existing.voucher_id,
+            )
+            return existing.voucher_id
+
         plan = self._plans.get(event.plan_id)
         if plan is None:
             raise PlanNotFound(
@@ -83,7 +92,7 @@ class VoucherPaymentSucceededHandler:
                 event.reference,
                 voucher.code.masked,
             )
-            return
+            return voucher.id
         try:
             self._sms.send_voucher_code(
                 phone=phone,
@@ -96,12 +105,20 @@ class VoucherPaymentSucceededHandler:
             logger.exception(
                 "SMS delivery failed for payment %s", event.reference
             )
+        return voucher.id
+
+    def _existing_success(self, payment_ref: str):
+        if self._activity is None:
+            return None
+        return self._activity.get_success_by_payment_ref(payment_ref)
 
     def _claim(self, event: PaymentSucceededEvent) -> Voucher:
         """Claim a voucher, minting one if the plan sold out meanwhile."""
         try:
             return self._redemption.redeem_available(
-                plan_id=event.plan_id, mac=event.mac_address
+                plan_id=event.plan_id,
+                mac=event.mac_address,
+                phone=event.phone,
             )
         except NoVoucherAvailable:
             if self._mint is None:
@@ -117,7 +134,9 @@ class VoucherPaymentSucceededHandler:
             )
             self._mint.mint_one(event.plan_id)
             return self._redemption.redeem_available(
-                plan_id=event.plan_id, mac=event.mac_address
+                plan_id=event.plan_id,
+                mac=event.mac_address,
+                phone=event.phone,
             )
 
     def _record(
@@ -156,9 +175,19 @@ def build_payment_succeeded_publisher(
     from app.plans.infrastructure.persistence.sqlalchemy.plan_repo import (
         SqlAlchemyPlanRepository,
     )
+    from app.devices.infrastructure.network.mikrotik_adapter import (
+        MikroTikAdapterFactory,
+    )
+    from app.devices.infrastructure.persistence.sqlalchemy.device_repo import (
+        SqlAlchemyDeviceRepository,
+    )
+    from app.vouchers.infrastructure.network.coa_verifier import RouterCoaVerifier
     from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
     from app.vouchers.infrastructure.network.radius_provisioner import (
         SqlRadiusProvisioner,
+    )
+    from app.vouchers.infrastructure.network.routeros_binding import (
+        RouteroSTrialBinding,
     )
     from app.vouchers.infrastructure.persistence.sqlalchemy.voucher_repo import (
         SqlAlchemyVoucherRepository,
@@ -171,11 +200,15 @@ def build_payment_succeeded_publisher(
     settings = get_settings()
     plan_repo = SqlAlchemyPlanRepository(session)
     voucher_repo = SqlAlchemyVoucherRepository(session)
+    adapter_factory = MikroTikAdapterFactory.from_settings(settings)
+    device_repo = SqlAlchemyDeviceRepository(session)
     redemption = RedemptionService(
         voucher_repo,
         SqlRadiusProvisioner(session),
         coa_sender=PyradCoaSender(),
+        coa_verifier=RouterCoaVerifier(device_repo, adapter_factory),
         branches=SqlAlchemyBranchRepository(session),
+        router_binding=RouteroSTrialBinding(device_repo, adapter_factory),
         lock_ttl_seconds=settings.voucher_lock_ttl_seconds,
     )
     return VoucherPaymentSucceededHandler(

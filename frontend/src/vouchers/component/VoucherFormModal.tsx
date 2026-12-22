@@ -9,7 +9,7 @@ import {
 } from '@/plans/service/planService'
 import type { GenerateBatchInput } from '@/vouchers/service/voucherService'
 
-const CANONICAL_FORMAT = 'XXXX-XXXX-XXXX-YYYYY'
+const CANONICAL_FORMAT = 'XXXX-XXXX-XXXXX'
 
 interface FormValues {
   plan_id: string
@@ -203,7 +203,8 @@ export function VoucherFormModal({
             disabled
           />
           <p className="m-0 text-xs text-[var(--muted)]">
-            The last 5 characters are the hidden RADIUS username.
+            13-character public code. Each voucher gets its own long RADIUS
+            username and password when activated.
           </p>
         </div>
 

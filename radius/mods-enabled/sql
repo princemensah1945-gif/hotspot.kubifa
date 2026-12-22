@@ -1,5 +1,5 @@
 ##############################################################################
-# Kojo's Hotspot - FreeRADIUS SQL module (MySQL backend)
+# hotspot.kubifa - FreeRADIUS SQL module (MySQL backend)
 #
 # Repo path   : radius/mods-enabled/sql
 # Mounted at  : /etc/freeradius/mods-available/sql
@@ -7,14 +7,14 @@
 #
 # SHARED DATABASE PATTERN
 # -----------------------
-# FreeRADIUS and the Kojo backend use the SAME MySQL instance and the SAME
+# FreeRADIUS and the hotspot.kubifa backend use the SAME MySQL instance and the SAME
 # database. Do not create a second database: voucher redemption and the RADIUS
 # writes it triggers must be able to share one transaction.
 #
 # CREDENTIALS
 # -----------
 # Everything below comes from the environment. The `radius` MySQL account has
-# read/write on the RADIUS tables only (see infra/mysql/init/03-kojo-roles.sql)
+# read/write on the RADIUS tables only (see infra/mysql/init/03-hotspot.kubifa-roles.sh)
 # and is NOT the application account and NOT root.
 ##############################################################################
 
@@ -35,7 +35,7 @@ sql {
 	login = "$ENV{RADIUS_DB_USER}"
 	password = "$ENV{RADIUS_DB_PASSWORD}"
 
-	# The shared Kojo database (FreeRADIUS tables + Kojo extension tables).
+	# The shared hotspot.kubifa database (FreeRADIUS tables + hotspot.kubifa extension tables).
 	radius_db = "$ENV{RADIUS_DB_NAME}"
 
 	# -------------------------------------------------------------- tables ---

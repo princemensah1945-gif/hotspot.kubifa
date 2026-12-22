@@ -1,7 +1,7 @@
 -- =============================================================================
--- 02-kojo-extension.sql  |  Kojo's Hotspot (KOJO'X)
+-- 02-hotspot.kubifa-extension.sql  |  hotspot.kubifa
 --
--- Kojo's OWN tables, living in the SAME database as the FreeRADIUS tables
+-- hotspot.kubifa OWN tables, living in the SAME database as the FreeRADIUS tables
 -- (shared-database pattern - never a second database).
 --
 -- Rules obeyed here:
@@ -25,6 +25,7 @@
 -- =============================================================================
 
 SET NAMES utf8mb4;
+SET SESSION group_concat_max_len = 100000;
 
 -- -----------------------------------------------------------------------------
 -- admin_users - operator logins (no self-service signup)
@@ -57,6 +58,11 @@ CREATE TABLE IF NOT EXISTS transactions (
   phone           VARCHAR(32)  DEFAULT NULL,
   express_pay_token VARCHAR(1024) DEFAULT NULL,
   paid_at         DATETIME     DEFAULT NULL,
+  fulfillment_status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  voucher_id      BIGINT       DEFAULT NULL,
+  fulfilled_at    DATETIME     DEFAULT NULL,
+  fulfillment_attempts INT     NOT NULL DEFAULT 0,
+  last_fulfillment_error VARCHAR(255) DEFAULT NULL,
   created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
                                ON UPDATE CURRENT_TIMESTAMP,
@@ -75,8 +81,11 @@ CREATE TABLE IF NOT EXISTS branches (
   name        VARCHAR(128) NOT NULL,
   location    VARCHAR(128) NOT NULL,
   timezone    VARCHAR(64)  NOT NULL DEFAULT 'UTC',
+  subnet      VARCHAR(32)  DEFAULT NULL,
   device_ip   VARCHAR(45)  DEFAULT NULL,
   max_clients INT          DEFAULT NULL,
+  upload_capacity_mbps   INT DEFAULT NULL,
+  download_capacity_mbps INT DEFAULT NULL,
   device_status ENUM('ACTIVE','INACTIVE','UNREACHABLE','UNKNOWN') NOT NULL DEFAULT 'UNKNOWN',
   is_active   TINYINT(1)   NOT NULL DEFAULT 1,
   created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -112,6 +121,8 @@ CREATE TABLE IF NOT EXISTS devices (
   discovered_lan_ips          JSON         NOT NULL,
   discovered_hotspot_addresses JSON        NOT NULL,
   discovered_services         JSON         NOT NULL,
+  discovered_hotspot_subnets  JSON         DEFAULT NULL,
+  latency_ms                  INT          DEFAULT NULL,
   created_at                  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at                  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
                                            ON UPDATE CURRENT_TIMESTAMP,
@@ -209,26 +220,6 @@ CREATE TABLE IF NOT EXISTS vpn_peers (
     ON UPDATE CASCADE ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
--- Older volumes were created before "UNREACHABLE" existed. MySQL has no
--- "ALTER ... IF NEEDED", so check the column type first; the statement is a
--- no-op when the enum is already correct.
-SET @enum_needs_upgrade := (
-  SELECT COUNT(*)
-    FROM information_schema.COLUMNS
-   WHERE TABLE_SCHEMA = DATABASE()
-     AND TABLE_NAME = 'branches'
-     AND COLUMN_NAME = 'device_status'
-     AND COLUMN_TYPE NOT LIKE '%UNREACHABLE%'
-);
-SET @enum_sql := IF(
-  @enum_needs_upgrade > 0,
-  'ALTER TABLE branches MODIFY device_status ENUM(''ACTIVE'',''INACTIVE'',''UNREACHABLE'',''UNKNOWN'') NOT NULL DEFAULT ''UNKNOWN''',
-  'DO 0'
-);
-PREPARE enum_stmt FROM @enum_sql;
-EXECUTE enum_stmt;
-DEALLOCATE PREPARE enum_stmt;
-
 -- -----------------------------------------------------------------------------
 -- plans - what a branch sells; vouchers snapshot these values at generation
 -- -----------------------------------------------------------------------------
@@ -243,6 +234,24 @@ CREATE TABLE IF NOT EXISTS plans (
   upload_speed_mbps   INT          NOT NULL,
   download_speed_mbps INT          NOT NULL,
   max_devices         INT          NOT NULL DEFAULT 1,
+  plan_type           VARCHAR(16)  NOT NULL DEFAULT 'PAID',
+  idle_timeout_minutes INT         DEFAULT NULL,
+  data_limit_gb       INT          DEFAULT NULL,
+  expiry_days         INT          NOT NULL DEFAULT 30,
+  trial_daily_cap     INT          NOT NULL DEFAULT 50,
+  trial_cooldown_hours INT         NOT NULL DEFAULT 24,
+  after_trial_policy  VARCHAR(16)  NOT NULL DEFAULT 'CUT_OFF',
+  burst_enabled       TINYINT(1)   NOT NULL DEFAULT 0,
+  burst_multiplier    INT          DEFAULT NULL,
+  burst_upload_mbps   INT          DEFAULT NULL,
+  burst_download_mbps INT          DEFAULT NULL,
+  burst_threshold_upload_mbps   INT DEFAULT NULL,
+  burst_threshold_download_mbps INT DEFAULT NULL,
+  burst_time_seconds  INT          DEFAULT NULL,
+  fup_enabled         TINYINT(1)   NOT NULL DEFAULT 0,
+  fup_trigger_gb      INT          DEFAULT NULL,
+  fup_reduced_upload_mbps   INT    DEFAULT NULL,
+  fup_reduced_download_mbps INT    DEFAULT NULL,
   is_active           TINYINT(1)   NOT NULL DEFAULT 1,
   created_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -287,8 +296,8 @@ CREATE TABLE IF NOT EXISTS vouchers (
   batch_id            BIGINT      DEFAULT NULL,
   plan_id             BIGINT      NOT NULL,
   code                VARCHAR(32) NOT NULL,
-  hidden_username     VARCHAR(8)  NOT NULL,
-  status              ENUM('UNUSED','LOCKED','USED','VOID')
+  hidden_username     VARCHAR(64) NOT NULL,
+  status              ENUM('UNUSED','LOCKED','USED','VOID','EXPIRED')
                                   NOT NULL DEFAULT 'UNUSED',
   mac_address         VARCHAR(17) DEFAULT NULL,
   locked_at           DATETIME    DEFAULT NULL,
@@ -300,6 +309,27 @@ CREATE TABLE IF NOT EXISTS vouchers (
   upload_speed_mbps   INT         NOT NULL,
   download_speed_mbps INT         NOT NULL,
   max_devices         INT         NOT NULL,
+  plan_type           VARCHAR(16) NOT NULL DEFAULT 'PAID',
+  idle_timeout_minutes INT        DEFAULT NULL,
+  data_limit_gb       INT         DEFAULT NULL,
+  burst_enabled       TINYINT(1)  NOT NULL DEFAULT 0,
+  burst_multiplier    INT         DEFAULT NULL,
+  burst_upload_mbps   INT         DEFAULT NULL,
+  burst_download_mbps INT         DEFAULT NULL,
+  burst_threshold_upload_mbps   INT DEFAULT NULL,
+  burst_threshold_download_mbps INT DEFAULT NULL,
+  burst_time_seconds  INT         DEFAULT NULL,
+  fup_enabled         TINYINT(1)  NOT NULL DEFAULT 0,
+  fup_trigger_gb      INT         DEFAULT NULL,
+  fup_reduced_upload_mbps   INT   DEFAULT NULL,
+  fup_reduced_download_mbps INT   DEFAULT NULL,
+  fup_throttled_at    DATETIME    DEFAULT NULL,
+  radius_username     VARCHAR(64) DEFAULT NULL,
+  radius_password_encrypted VARCHAR(512) DEFAULT NULL,
+  trial_expires_at    DATETIME    DEFAULT NULL,
+  deactivated_at      DATETIME    DEFAULT NULL,
+  after_trial_policy  VARCHAR(16) DEFAULT NULL,
+  expiry_days         INT         NOT NULL DEFAULT 30,
   created_at          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP
                                   ON UPDATE CURRENT_TIMESTAMP,
@@ -377,19 +407,67 @@ CREATE TABLE IF NOT EXISTS alerts (
 --  WHERE NOT EXISTS (SELECT 1 FROM alembic_version);
 
 -- -----------------------------------------------------------------------------
+-- Infrastructure topology & device manager
+--
+-- Adds:
+--   * branches.subnet - the hotspot/branch IPv4 subnet (CIDR). The first 20
+--     usable host IPs after the gateway are reserved for infrastructure.
+--   * infrastructure_devices - child hardware under a branch's MikroTik router
+--     (managed/unmanaged switches, outdoor APs, PtP radios).
+--
+-- Idempotent: also applies to an existing volume when bootstrap.sh re-runs
+-- the extension script.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS infrastructure_devices (
+  id                      BIGINT       NOT NULL AUTO_INCREMENT,
+  public_id               VARCHAR(32)  NOT NULL,
+  branch_id               BIGINT       NOT NULL,
+  parent_router_id        BIGINT       DEFAULT NULL,
+  parent_infra_device_id  BIGINT       DEFAULT NULL,
+  name                    VARCHAR(128) NOT NULL,
+  device_type             VARCHAR(32)  NOT NULL,
+  static_ip               VARCHAR(45)  DEFAULT NULL,
+  status                  VARCHAR(16)  NOT NULL DEFAULT 'UNKNOWN',
+  latency_ms              INT          DEFAULT NULL,
+  last_check              DATETIME     DEFAULT NULL,
+  created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                       ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_infrastructure_devices_public_id (public_id),
+  UNIQUE KEY uq_infrastructure_branch_static_ip (branch_id, static_ip),
+  KEY ix_infrastructure_branch_id (branch_id),
+  KEY ix_infrastructure_status (status),
+  KEY ix_infrastructure_parent_router (parent_router_id),
+  KEY ix_infrastructure_parent_infra (parent_infra_device_id),
+  CONSTRAINT fk_infrastructure_devices_branch
+    FOREIGN KEY (branch_id) REFERENCES branches (id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_infrastructure_devices_parent_router
+    FOREIGN KEY (parent_router_id) REFERENCES devices (id)
+    ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT fk_infrastructure_devices_parent_infra
+    FOREIGN KEY (parent_infra_device_id) REFERENCES infrastructure_devices (id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+SELECT '02-hotspot.kubifa-extension.sql: infrastructure topology schema ready' AS event;
+
+-- -----------------------------------------------------------------------------
 -- Creation report - printed into `docker compose logs mysql` so acceptance
 -- criterion (e) can be verified from the container log alone.
 -- -----------------------------------------------------------------------------
-SELECT '02-kojo-extension.sql: Kojo extension tables created' AS event;
+SELECT '02-hotspot.kubifa-extension.sql: hotspot.kubifa extension tables created' AS event;
 
-SELECT TABLE_NAME       AS kojo_table,
+SELECT TABLE_NAME       AS hotspot_table,
        ENGINE           AS storage_engine,
        TABLE_COLLATION  AS collation
   FROM information_schema.TABLES
  WHERE TABLE_SCHEMA = DATABASE()
    AND TABLE_NAME IN ('admin_users','transactions','branches','devices','radius_configs',
                       'hotspot_templates','vpn_peers','plans','voucher_batches',
-                      'vouchers','alerts')
+                      'vouchers','alerts','voucher_transactions','trial_claims',
+                      'infrastructure_devices')
  ORDER BY TABLE_NAME;
 
 SELECT k.TABLE_NAME            AS child_table,
@@ -433,3 +511,55 @@ CREATE TABLE IF NOT EXISTS voucher_transactions (
   KEY ix_voucher_tx_result_occurred (result, occurred_at),
   KEY ix_voucher_tx_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
+-- trial_claims - one free-trial claim per phone/MAC per trial plan
+-- Unique indexes are the race-safe guard used by purchase/redeem.
+-- `phone` stays NULL for manual voucher redemption (code + MAC only).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS trial_claims (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  plan_id     BIGINT NOT NULL,
+  branch_id   BIGINT NOT NULL,
+  voucher_id  BIGINT DEFAULT NULL,
+  mac_address VARCHAR(17) NOT NULL,
+  phone       VARCHAR(32) NOT NULL,
+  claimed_at  DATETIME NOT NULL,
+  trial_expires_at DATETIME DEFAULT NULL,
+  deactivated_at   DATETIME DEFAULT NULL,
+  after_trial_policy VARCHAR(16) DEFAULT NULL,
+  created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_trial_claims_plan_branch_mac (plan_id, branch_id, mac_address),
+  UNIQUE KEY uq_trial_claims_plan_branch_phone (plan_id, branch_id, phone),
+  KEY ix_trial_claims_voucher (voucher_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------ handoff/OTP ---
+CREATE TABLE IF NOT EXISTS voucher_handoff_tokens (
+  id         BIGINT       NOT NULL AUTO_INCREMENT,
+  token      VARCHAR(128) NOT NULL,
+  voucher_id BIGINT       NOT NULL,
+  expires_at DATETIME     NOT NULL,
+  used_at    DATETIME     DEFAULT NULL,
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_voucher_handoff_tokens_token (token),
+  KEY ix_voucher_handoff_tokens_voucher_id (voucher_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS trial_phone_otps (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  phone       VARCHAR(32)  NOT NULL,
+  plan_id     BIGINT       NOT NULL,
+  branch_id   BIGINT       NOT NULL,
+  mac_address VARCHAR(17)  DEFAULT NULL,
+  code_hash   VARCHAR(128) NOT NULL,
+  expires_at  DATETIME     NOT NULL,
+  verified_at DATETIME     DEFAULT NULL,
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_trial_otp_lookup (phone, plan_id, branch_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+SELECT '02-hotspot.kubifa-extension.sql: trial and fair-share schema ready' AS event;

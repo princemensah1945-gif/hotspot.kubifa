@@ -5,12 +5,10 @@ interface ImportMetaEnv {
   readonly FRONTEND_API_BASE_URL?: string
   /** Alias kept for teams that prefer the standard Vite prefix. */
   readonly VITE_API_BASE_URL?: string
-  /** Support number behind the portal's floating WhatsApp button. */
-  readonly FRONTEND_WHATSAPP_NUMBER?: string
+  /** Brand name shown in the admin/portal header, login and footer. */
+  readonly FRONTEND_BRAND_NAME?: string
   /** Alias kept for teams that prefer the standard Vite prefix. */
-  readonly VITE_WHATSAPP_NUMBER?: string
-  /** Country calling code applied to locally-formatted numbers (`233`). */
-  readonly FRONTEND_WHATSAPP_COUNTRY_CODE?: string
+  readonly VITE_BRAND_NAME?: string
 }
 
 interface ImportMeta {

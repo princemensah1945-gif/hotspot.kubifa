@@ -37,8 +37,15 @@ class DeviceStatusWriter:
         self._on_change = on_change
         self._clock = clock
 
-    def mark_reachable(self, device_id: int, at: datetime | None = None) -> None:
-        self._reachability.mark_reachable(device_id, at or self._clock())
+    def mark_reachable(
+        self,
+        device_id: int,
+        at: datetime | None = None,
+        latency_ms: int | None = None,
+    ) -> None:
+        self._reachability.mark_reachable(
+            device_id, at or self._clock(), latency_ms=latency_ms
+        )
         self._notify(device_id)
 
     def mark_unreachable(self, device_id: int, at: datetime | None = None) -> None:

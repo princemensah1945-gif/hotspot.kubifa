@@ -9,6 +9,7 @@ import { HotspotNetworkTab } from '@/devices/component/details/HotspotNetworkTab
 import { InterfacesTab } from '@/devices/component/details/InterfacesTab'
 import { LogsTab } from '@/devices/component/details/LogsTab'
 import { OverviewTab } from '@/devices/component/details/OverviewTab'
+import { TopologyTab } from '@/devices/component/details/TopologyTab'
 import { WalledGardenTab } from '@/devices/component/details/WalledGardenTab'
 import { WirelessTab } from '@/devices/component/details/WirelessTab'
 import { useDeviceDetails } from '@/devices/hook/useDeviceDetails'
@@ -126,6 +127,8 @@ export function DeviceDetailsPage() {
             onRefresh={() => setInterfacesKey((key) => key + 1)}
           />
         ) : null}
+
+        {tab === 'topology' ? <TopologyTab device={device} /> : null}
 
         {tab === 'files' ? <FlashFilesTab deviceId={device.id} /> : null}
 

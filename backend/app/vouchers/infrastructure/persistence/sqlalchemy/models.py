@@ -11,12 +11,14 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
     text,
 )
@@ -92,9 +94,13 @@ class VoucherModel(Base):
         nullable=False,
     )
     code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
-    # Last 5 characters of `code`; unique RADIUS authorization key.
+    # Long RADIUS authorization key (kept under the legacy column name).
     hidden_username: Mapped[str] = mapped_column(
-        String(8), nullable=False, unique=True
+        String(64), nullable=False, unique=True
+    )
+    radius_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    radius_password_encrypted: Mapped[str | None] = mapped_column(
+        String(512), nullable=True
     )
     status: Mapped[VoucherStatus] = mapped_column(
         voucher_status_enum,
@@ -107,19 +113,127 @@ class VoucherModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    after_trial_policy: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     # --- snapshot of the plan at generation time (immutable) ---
     billing_cycle: Mapped[str] = mapped_column(String(8), nullable=False)
     duration: Mapped[int] = mapped_column(Integer, nullable=False)
+    expiry_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
     upload_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
     download_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
     max_devices: Mapped[int] = mapped_column(Integer, nullable=False)
+    plan_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PAID", server_default=text("'PAID'")
+    )
+    idle_timeout_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data_limit_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    burst_multiplier: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_upload_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_download_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_threshold_upload_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    burst_threshold_download_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    burst_time_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fup_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    fup_trigger_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fup_reduced_upload_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    fup_reduced_download_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    fup_throttled_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class TrialClaimModel(Base):
+    __tablename__ = "trial_claims"
+    __table_args__ = (
+        UniqueConstraint(
+            "plan_id",
+            "branch_id",
+            "mac_address",
+            name="uq_trial_claims_plan_branch_mac",
+        ),
+        UniqueConstraint(
+            "plan_id",
+            "branch_id",
+            "phone",
+            name="uq_trial_claims_plan_branch_phone",
+        ),
+        Index("ix_trial_claims_voucher", "voucher_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    plan_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    branch_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    voucher_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    mac_address: Mapped[str] = mapped_column(String(17), nullable=False)
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    after_trial_policy: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class VoucherHandoffTokenModel(Base):
+    __tablename__ = "voucher_handoff_tokens"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    voucher_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class TrialPhoneOtpModel(Base):
+    __tablename__ = "trial_phone_otps"
+    __table_args__ = (
+        Index("ix_trial_otp_lookup", "phone", "plan_id", "branch_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    plan_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    branch_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    mac_address: Mapped[str | None] = mapped_column(String(17), nullable=True)
+    code_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
     )
 
 

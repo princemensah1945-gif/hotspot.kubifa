@@ -16,11 +16,17 @@ class TransactionStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class FulfillmentStatus(StrEnum):
+    PENDING = "PENDING"
+    DONE = "DONE"
+    FAILED = "FAILED"
+
+
 @dataclass(slots=True)
 class Transaction:
     """One ExpressPay payment attempt.
 
-    There is no REFUNDED state by design: Kojo's Hotspot does not issue
+    There is no REFUNDED state by design: hotspot.kubifa does not issue
     refunds, and gateway fees are not tracked (gross revenue only).
     """
 
@@ -36,6 +42,11 @@ class Transaction:
     paid_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    fulfillment_status: FulfillmentStatus | str = FulfillmentStatus.PENDING
+    voucher_id: int | None = None
+    fulfilled_at: datetime | None = None
+    fulfillment_attempts: int = 0
+    last_fulfillment_error: str | None = None
 
     def __post_init__(self) -> None:
         self.express_pay_ref = (self.express_pay_ref or "").strip()
@@ -43,12 +54,16 @@ class Transaction:
             raise InvalidTransaction("An ExpressPay reference is required.")
         if isinstance(self.status, str):
             self.status = TransactionStatus(self.status)
+        if isinstance(self.fulfillment_status, str):
+            self.fulfillment_status = FulfillmentStatus(self.fulfillment_status)
         if self.mac_address is not None:
             self.mac_address = self.mac_address.strip() or None
         if self.phone is not None:
             self.phone = self.phone.strip() or None
         if self.express_pay_token is not None:
             self.express_pay_token = self.express_pay_token.strip() or None
+        if self.last_fulfillment_error is not None:
+            self.last_fulfillment_error = self.last_fulfillment_error[:255]
 
     # ------------------------------------------------------------ behaviour --
     def mark_success(self, *, paid_at: datetime) -> None:
@@ -61,6 +76,21 @@ class Transaction:
         if self.status is TransactionStatus.SUCCESS:
             raise InvalidTransaction("A successful payment cannot be marked failed.")
         self.status = TransactionStatus.FAILED
+
+    def mark_fulfilled(
+        self, *, voucher_id: int | None, fulfilled_at: datetime
+    ) -> None:
+        self.fulfillment_status = FulfillmentStatus.DONE
+        if voucher_id is not None:
+            self.voucher_id = voucher_id
+        self.fulfilled_at = fulfilled_at
+        self.fulfillment_attempts += 1
+        self.last_fulfillment_error = None
+
+    def mark_fulfillment_failed(self, error: str | None = None) -> None:
+        self.fulfillment_status = FulfillmentStatus.FAILED
+        self.fulfillment_attempts += 1
+        self.last_fulfillment_error = (error or "Fulfillment failed.")[:255]
 
     @property
     def is_success(self) -> bool:

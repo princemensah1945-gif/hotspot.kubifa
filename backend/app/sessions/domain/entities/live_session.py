@@ -80,6 +80,16 @@ class LiveSession:
     expires_at: datetime | None
     active_id: str | None
     binding_id: str | None
+    duration: int | None = None
+    billing_cycle: str | None = None
+    expiry_days: int | None = None
+    allowance_seconds: int | None = None
+    remaining_seconds: int | None = None
+    total_bytes_in: int = 0
+    total_bytes_out: int = 0
+    data_limit_gb: int | None = None
+    fup_enabled: bool = False
+    fup_throttled_at: datetime | None = None
 
     def __post_init__(self) -> None:
         canonical = normalise_mac(self.mac)
@@ -104,6 +114,14 @@ class LiveSession:
     @property
     def can_kick(self) -> bool:
         return self.active_id is not None
+
+    @property
+    def fup_applied(self) -> bool:
+        return bool(self.fup_enabled)
+
+    @property
+    def fup_throttled(self) -> bool:
+        return self.fup_enabled and self.fup_throttled_at is not None
 
     @property
     def sort_key(self) -> tuple[int, str, str]:

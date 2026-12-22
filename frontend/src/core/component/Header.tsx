@@ -2,6 +2,8 @@ import { LogIn, Menu } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import { useAuth } from '@/auth/hook/useAuth'
+import { BRAND_NAME } from '@/core/branding'
+import { BrandName } from '@/core/component/BrandName'
 import { styles } from '@/core/global_theme/styles'
 
 interface HeaderProps {
@@ -38,11 +40,10 @@ export function Header({ fullWidth = false, onMenuClick, showLogin = true }: Hea
       >
         <Link
           to={brandTarget}
-          title="Jojo's Community Network (JCN)"
+          title={BRAND_NAME}
           className={`min-w-0 truncate no-underline ${styles.text.h1}`}
         >
-          <span className="text-[var(--main-dark)]">Jojo&rsquo;s </span>
-          <span className="text-[var(--accent)]">Com Network</span>
+          <BrandName />
         </Link>
 
         {isAuthenticated && onMenuClick ? (

@@ -2,7 +2,6 @@ import { Outlet, useParams } from 'react-router-dom'
 
 import { Footer } from '@/core/component/Footer'
 import { Header } from '@/core/component/Header'
-import { WhatsAppFab } from '@/core/component/WhatsAppFab'
 import { styles } from '@/core/global_theme/styles'
 
 /**
@@ -27,9 +26,6 @@ export function MainLayout() {
 
         <Footer />
       </div>
-
-      {/* Floating support chat: bottom-right, portal pages only. */}
-      <WhatsAppFab />
     </div>
   )
 }

@@ -32,6 +32,7 @@ from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
 from app.radius.infrastructure.persistence.sqlalchemy.models import RadiusConfigModel
 from app.vouchers.domain.entities.voucher import VoucherStatus
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
+    TrialClaimModel,
     VoucherModel,
     VoucherTransactionModel,
 )
@@ -79,6 +80,26 @@ class SqlAlchemyDashboardRepository:
     def max_capacity(self) -> int:
         statement = select(func.coalesce(func.sum(DeviceModel.capacity), 0))
         return int(self._session.execute(statement).scalar_one())
+
+    def free_trial_stats(self, *, since: datetime) -> tuple[int, int]:
+        cap = int(
+            self._session.execute(
+                select(func.coalesce(func.sum(PlanModel.trial_daily_cap), 0)).where(
+                    PlanModel.plan_type == "FREE_TRIAL",
+                    PlanModel.is_active.is_(True),
+                )
+            ).scalar_one()
+            or 0
+        )
+        claims = int(
+            self._session.execute(
+                select(func.count())
+                .select_from(TrialClaimModel)
+                .where(TrialClaimModel.claimed_at >= since)
+            ).scalar_one()
+            or 0
+        )
+        return cap, claims
 
     def active_alert_counts(self) -> tuple[int, int]:
         rows = self._session.execute(

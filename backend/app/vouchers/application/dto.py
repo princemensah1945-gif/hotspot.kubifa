@@ -24,6 +24,7 @@ class VoucherDTO:
     used_at: datetime | None
     voided_at: datetime | None
     expires_at: datetime | None
+    expiry_days: int
     created_at: datetime | None
 
     @classmethod
@@ -47,6 +48,7 @@ class VoucherDTO:
             used_at=voucher.used_at,
             voided_at=voucher.voided_at,
             expires_at=voucher.expires_at,
+            expiry_days=voucher.expiry_days,
             created_at=voucher.created_at,
         )
 

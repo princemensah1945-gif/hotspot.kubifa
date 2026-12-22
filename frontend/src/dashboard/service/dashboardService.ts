@@ -14,8 +14,11 @@ export interface DashboardSummary {
   active_sessions: number
   new_users_today: number
   devices_online: string
+  warning_alerts: number
   critical_alerts: number
   capacity: string
+  free_trial_claims: number
+  free_trial_daily_cap: number
   banner_alert: string
   generated_at: string
 }

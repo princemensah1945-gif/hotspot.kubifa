@@ -1,9 +1,9 @@
 #!/bin/bash
 # =============================================================================
-# 04-kojo-role-passwords.sh  |  Kojo's Hotspot (KOJO'X)
+# 04-hotspot.kubifa-role-passwords.sh  |  hotspot.kubifa
 #
 # Sets the passwords for the two unprivileged accounts created by
-# 03-kojo-roles.sql. Runs during MySQL first-boot, immediately after the .sql
+# 03-hotspot.kubifa-roles.sh. Runs during MySQL first-boot, immediately after the .sql
 # files, inside the entrypoint's temporary server (--skip-networking).
 #
 # WHY A SHELL SCRIPT: passwords must come from the environment, never from a
@@ -19,7 +19,7 @@
 #   - spaces, #, $, `, \, &, | and % are all safe (printf never re-parses %s)
 # =============================================================================
 
-__kojo_roles_valid() {
+__hotspot_kubifa_roles_valid() {
 	_role_name="$1"
 	_role_password="$2"
 
@@ -36,23 +36,23 @@ __kojo_roles_valid() {
 	return 0
 }
 
-__kojo_set_role_passwords() {
-	__kojo_roles_valid "${MYSQL_USER:-kojo_app}" "${MYSQL_PASSWORD:-}" || return 1
-	__kojo_roles_valid "${RADIUS_DB_USER:-radius}" "${RADIUS_DB_PASSWORD:-}" || return 1
+__hotspot_kubifa_set_role_passwords() {
+	__hotspot_kubifa_roles_valid "${MYSQL_USER:-hotspot.kubifa_app}" "${MYSQL_PASSWORD:-}" || return 1
+	__hotspot_kubifa_roles_valid "${RADIUS_DB_USER:-radius}" "${RADIUS_DB_PASSWORD:-}" || return 1
 
-	echo ">> 04-kojo-role-passwords.sh: applying role passwords from environment"
+	echo ">> 04-hotspot.kubifa-role-passwords.sh: applying role passwords from environment"
 
 	# printf puts the values in as %s arguments, so nothing in the password is
 	# ever interpreted as SQL or shell syntax.
 	{
 		printf "ALTER USER '%s'@'%%' IDENTIFIED BY '%s';\n" \
-			"${MYSQL_USER:-kojo_app}" "${MYSQL_PASSWORD}"
+			"${MYSQL_USER:-hotspot.kubifa_app}" "${MYSQL_PASSWORD}"
 		printf "ALTER USER '%s'@'%%' IDENTIFIED BY '%s';\n" \
 			"${RADIUS_DB_USER:-radius}" "${RADIUS_DB_PASSWORD}"
-		printf "SELECT '04-kojo-role-passwords.sh: role passwords set' AS event;\n"
+		printf "SELECT '04-hotspot.kubifa-role-passwords.sh: role passwords set' AS event;\n"
 	} | mysql --protocol=socket --user=root --password="${MYSQL_ROOT_PASSWORD}" "${MYSQL_DATABASE}"
 
-	echo ">> 04-kojo-role-passwords.sh: done"
+	echo ">> 04-hotspot.kubifa-role-passwords.sh: done"
 }
 
-__kojo_set_role_passwords
+__hotspot_kubifa_set_role_passwords

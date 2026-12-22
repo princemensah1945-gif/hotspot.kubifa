@@ -80,6 +80,10 @@ class MikroTikPort(Protocol):
         """`/ip/address` - the router's own local addresses."""
         ...
 
+    def list_routes(self) -> list[dict[str, Any]]:
+        """`/ip/route` - the router's routing table."""
+        ...
+
     def list_hotspots(self) -> list[dict[str, Any]]:
         """`/ip/hotspot` - hotspot servers and their advertised subnets."""
         ...
@@ -102,6 +106,18 @@ class MikroTikPort(Protocol):
 
     def list_dhcp_leases(self) -> list[dict[str, Any]]:
         """`/ip/dhcp-server/lease` - DHCP leases."""
+        ...
+
+    def list_dhcp_servers(self) -> list[dict[str, Any]]:
+        """`/ip/dhcp-server` - DHCP server definitions."""
+        ...
+
+    def add_dhcp_lease(self, params: dict[str, str]) -> dict[str, Any]:
+        """Create a static DHCP lease/reservation."""
+        ...
+
+    def list_arp(self) -> list[dict[str, Any]]:
+        """`/ip/arp` - current ARP table entries."""
         ...
 
     def list_walled_garden(self) -> list[dict[str, Any]]:
@@ -142,6 +158,52 @@ class MikroTikPort(Protocol):
 
     def list_active_sessions(self) -> list[dict[str, Any]]:
         """`/ip/hotspot/active` - live hotspot sessions."""
+        ...
+
+    def list_simple_queues(self) -> list[dict[str, Any]]:
+        """`/queue/simple` - live queues, used to verify CoA rate limits."""
+        ...
+
+    def ensure_simple_queue_limit(
+        self, *, name: str, target: str, max_limit: str, comment: str
+    ) -> bool:
+        """Create or update one fallback `/queue/simple` rate-limit entry."""
+        ...
+
+    def ensure_aggregate_queue(
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        queue_type: str,
+        comment: str,
+    ) -> bool:
+        """Create/update the branch-wide PCQ/simple aggregate queue."""
+        ...
+
+    def list_firewall_filters(self) -> list[dict[str, Any]]:
+        """`/ip/firewall/filter` - firewall filter rules."""
+        ...
+
+    def ensure_firewall_filter(
+        self, *, comment: str, params: dict[str, str]
+    ) -> bool:
+        """Create/update one firewall rule identified by its comment."""
+        ...
+
+    def remove_firewall_filter(self, *, comment: str) -> int:
+        """Delete firewall rules with the exact comment; returns count."""
+        ...
+
+    def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/user/profile` - hotspot login profiles."""
+        ...
+
+    def ensure_hotspot_user_profile(
+        self, *, name: str, shared_users: int
+    ) -> bool:
+        """Create/update a hotspot profile with the required shared-users."""
         ...
 
     def list_ip_bindings(self) -> list[dict[str, Any]]:
@@ -239,6 +301,9 @@ class MikroTikBinaryAdapter:
     def list_ip_addresses(self) -> list[dict[str, Any]]:
         return self._read("ip", "address")
 
+    def list_routes(self) -> list[dict[str, Any]]:
+        return self._read("ip", "route")
+
     def list_hotspots(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot")
 
@@ -258,6 +323,21 @@ class MikroTikBinaryAdapter:
 
     def list_dhcp_leases(self) -> list[dict[str, Any]]:
         return self._read("ip", "dhcp-server", "lease")
+
+    def list_dhcp_servers(self) -> list[dict[str, Any]]:
+        return self._read("ip", "dhcp-server")
+
+    def add_dhcp_lease(self, params: dict[str, str]) -> dict[str, Any]:
+        rows = self._command("/ip/dhcp-server/lease/add", params=params)
+        if not rows:
+            return {}
+        created = dict(rows[0])
+        if ".id" not in created and "ret" in created:
+            created[".id"] = created.pop("ret")
+        return created
+
+    def list_arp(self) -> list[dict[str, Any]]:
+        return self._read("ip", "arp")
 
     def list_walled_garden(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot", "walled-garden")
@@ -306,6 +386,160 @@ class MikroTikBinaryAdapter:
 
     def list_active_sessions(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot", "active")
+
+    def list_simple_queues(self) -> list[dict[str, Any]]:
+        return self._read("queue", "simple")
+
+    def ensure_simple_queue_limit(
+        self, *, name: str, target: str, max_limit: str, comment: str
+    ) -> bool:
+        rows = self.list_simple_queues()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and (row.get("name") == name or row.get("comment") == comment)
+            ),
+            None,
+        )
+        if existing is not None:
+            queue_id = existing.get(".id") or existing.get("id")
+            if queue_id:
+                self._command(
+                    "/queue/simple/set",
+                    params={
+                        ".id": str(queue_id),
+                        "target": target,
+                        "max-limit": max_limit,
+                        "comment": comment,
+                    },
+                )
+                return True
+        self._command(
+            "/queue/simple/add",
+            params={
+                "name": name,
+                "target": target,
+                "max-limit": max_limit,
+                "comment": comment,
+            },
+        )
+        return True
+
+    def ensure_aggregate_queue(
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        queue_type: str,
+        comment: str,
+    ) -> bool:
+        rows = self.list_simple_queues()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and (row.get("name") == name or row.get("comment") == comment)
+            ),
+            None,
+        )
+        payload = {
+            "name": name,
+            "target": target,
+            "max-limit": max_limit,
+            "queue": queue_type,
+            "comment": comment,
+        }
+        if existing is not None:
+            queue_id = existing.get(".id") or existing.get("id")
+            if queue_id:
+                self._command(
+                    "/queue/simple/set",
+                    params={".id": str(queue_id), **payload},
+                )
+                return True
+        self._command("/queue/simple/add", params=payload)
+        return True
+
+    def list_firewall_filters(self) -> list[dict[str, Any]]:
+        return self._read("ip", "firewall", "filter")
+
+    def ensure_firewall_filter(
+        self, *, comment: str, params: dict[str, str]
+    ) -> bool:
+        rows = self.list_firewall_filters()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("comment") == comment
+            ),
+            None,
+        )
+        payload = {**params, "comment": comment}
+        if existing is not None:
+            rule_id = existing.get(".id") or existing.get("id")
+            if rule_id:
+                self._command(
+                    "/ip/firewall/filter/set",
+                    params={".id": str(rule_id), **payload},
+                )
+                return True
+        self._command("/ip/firewall/filter/add", params=payload)
+        return True
+
+    def remove_firewall_filter(self, *, comment: str) -> int:
+        rows = self.list_firewall_filters()
+        removed = 0
+        for row in rows:
+            if not isinstance(row, dict) or row.get("comment") != comment:
+                continue
+            rule_id = row.get(".id") or row.get("id")
+            if not rule_id:
+                continue
+            self._command(
+                "/ip/firewall/filter/remove", params={".id": str(rule_id)}
+            )
+            removed += 1
+        return removed
+
+    def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "user", "profile")
+
+    def ensure_hotspot_user_profile(
+        self, *, name: str, shared_users: int
+    ) -> bool:
+        rows = self.list_hotspot_user_profiles()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        payload = {"shared-users": str(max(1, int(shared_users)))}
+        if existing is not None:
+            profile_id = existing.get(".id") or existing.get("id")
+            if profile_id:
+                self._command(
+                    "/ip/hotspot/user/profile/set",
+                    params={".id": str(profile_id), **payload},
+                )
+        else:
+            self._command(
+                "/ip/hotspot/user/profile/add",
+                params={"name": name, **payload},
+            )
+        return any(
+            isinstance(row, dict)
+            and row.get("name") == name
+            and str(row.get("shared-users")) == payload["shared-users"]
+            for row in self.list_hotspot_user_profiles()
+        )
 
     def list_ip_bindings(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot", "ip-binding")
@@ -452,6 +686,9 @@ class MikroTikRestAdapter:
     def list_ip_addresses(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/address")
 
+    def list_routes(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/route")
+
     def list_hotspots(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot")
 
@@ -471,6 +708,16 @@ class MikroTikRestAdapter:
 
     def list_dhcp_leases(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/dhcp-server/lease")
+
+    def list_dhcp_servers(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/dhcp-server")
+
+    def add_dhcp_lease(self, params: dict[str, str]) -> dict[str, Any]:
+        rows = self._request("PUT", "/ip/dhcp-server/lease", json=params)
+        return rows[0] if rows else {}
+
+    def list_arp(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/arp")
 
     def list_walled_garden(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot/walled-garden")
@@ -520,6 +767,160 @@ class MikroTikRestAdapter:
     def list_active_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot/active")
 
+    def list_simple_queues(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/queue/simple")
+
+    def ensure_simple_queue_limit(
+        self, *, name: str, target: str, max_limit: str, comment: str
+    ) -> bool:
+        rows = self.list_simple_queues()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and (row.get("name") == name or row.get("comment") == comment)
+            ),
+            None,
+        )
+        payload = {
+            "name": name,
+            "target": target,
+            "max-limit": max_limit,
+            "comment": comment,
+        }
+        if existing is not None:
+            queue_id = existing.get(".id") or existing.get("id")
+            if queue_id:
+                self._request(
+                    "PATCH",
+                    f"/queue/simple/{quote(str(queue_id), safe='*')}",
+                    json=payload,
+                )
+                return True
+        self._request("PUT", "/queue/simple", json=payload)
+        return True
+
+    def ensure_aggregate_queue(
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        queue_type: str,
+        comment: str,
+    ) -> bool:
+        rows = self.list_simple_queues()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and (row.get("name") == name or row.get("comment") == comment)
+            ),
+            None,
+        )
+        payload = {
+            "name": name,
+            "target": target,
+            "max-limit": max_limit,
+            "queue": queue_type,
+            "comment": comment,
+        }
+        if existing is not None:
+            queue_id = existing.get(".id") or existing.get("id")
+            if queue_id:
+                self._request(
+                    "PATCH",
+                    f"/queue/simple/{quote(str(queue_id), safe='*')}",
+                    json=payload,
+                )
+                return True
+        self._request("PUT", "/queue/simple", json=payload)
+        return True
+
+    def list_firewall_filters(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/firewall/filter")
+
+    def ensure_firewall_filter(
+        self, *, comment: str, params: dict[str, str]
+    ) -> bool:
+        rows = self.list_firewall_filters()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("comment") == comment
+            ),
+            None,
+        )
+        payload = {**params, "comment": comment}
+        if existing is not None:
+            rule_id = existing.get(".id") or existing.get("id")
+            if rule_id:
+                self._request(
+                    "PATCH",
+                    f"/ip/firewall/filter/{quote(str(rule_id), safe='*')}",
+                    json=payload,
+                )
+                return True
+        self._request("PUT", "/ip/firewall/filter", json=payload)
+        return True
+
+    def remove_firewall_filter(self, *, comment: str) -> int:
+        rows = self.list_firewall_filters()
+        removed = 0
+        for row in rows:
+            if not isinstance(row, dict) or row.get("comment") != comment:
+                continue
+            rule_id = row.get(".id") or row.get("id")
+            if not rule_id:
+                continue
+            self._request(
+                "POST",
+                "/ip/firewall/filter/remove",
+                json={".id": str(rule_id)},
+            )
+            removed += 1
+        return removed
+
+    def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/user/profile")
+
+    def ensure_hotspot_user_profile(
+        self, *, name: str, shared_users: int
+    ) -> bool:
+        rows = self.list_hotspot_user_profiles()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        payload = {"shared-users": str(max(1, int(shared_users)))}
+        if existing is not None:
+            profile_id = existing.get(".id") or existing.get("id")
+            if profile_id:
+                self._request(
+                    "PATCH",
+                    f"/ip/hotspot/user/profile/{quote(str(profile_id), safe='*')}",
+                    json=payload,
+                )
+        else:
+            self._request(
+                "PUT",
+                "/ip/hotspot/user/profile",
+                json={"name": name, **payload},
+            )
+        return any(
+            isinstance(row, dict)
+            and row.get("name") == name
+            and str(row.get("shared-users")) == payload["shared-users"]
+            for row in self.list_hotspot_user_profiles()
+        )
+
     def list_ip_bindings(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot/ip-binding")
 
@@ -544,8 +945,13 @@ class MikroTikRestAdapter:
         )
 
     def ping(self, address: str, count: int) -> dict[str, Any]:
+        # RouterOS REST runs `/ping` as a command; its parameters must be in
+        # the JSON body (`=address=`/`=count=`), not the query string, or the
+        # router answers HTTP 400 "missing =address=".
         rows = self._request(
-            "POST", "/ping", params={"address": address, "count": str(count)}
+            "POST",
+            "/ping",
+            json={"address": address, "count": str(count)},
         )
         for row in rows:
             if "received" in row or "sent" in row:

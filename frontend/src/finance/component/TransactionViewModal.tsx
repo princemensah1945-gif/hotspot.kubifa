@@ -94,6 +94,39 @@ export function TransactionViewModal({
               value={formatDateTime(transaction.created_at)}
             />
             <Detail label="Paid" value={formatDateTime(transaction.paid_at)} />
+            <Detail
+              label="Voucher Fulfillment"
+              value={
+                <StatusBadge
+                  label={transaction.fulfillment_status}
+                  tone={
+                    transaction.fulfillment_status === 'DONE'
+                      ? 'active'
+                      : transaction.fulfillment_status === 'FAILED'
+                        ? 'danger'
+                        : 'pending'
+                  }
+                />
+              }
+            />
+            <Detail
+              label="Voucher ID"
+              value={transaction.voucher_id ?? '—'}
+            />
+            <Detail
+              label="Fulfilled"
+              value={formatDateTime(transaction.fulfilled_at)}
+            />
+            <Detail
+              label="Fulfillment Attempts"
+              value={transaction.fulfillment_attempts}
+            />
+            {transaction.last_fulfillment_error ? (
+              <Detail
+                label="Fulfillment Error"
+                value={transaction.last_fulfillment_error}
+              />
+            ) : null}
           </div>
 
           <div className="mt-2 flex justify-end">

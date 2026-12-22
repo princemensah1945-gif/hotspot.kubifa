@@ -34,6 +34,9 @@ from app.core.db import dispose_engine
 from app.dashboard.presentation.http.dashboard_router import router as dashboard_router
 from app.devices.presentation.http.device_files_router import router as device_files_router
 from app.devices.presentation.http.device_router import router as device_router
+from app.devices.presentation.http.infrastructure_router import (
+    router as infrastructure_router,
+)
 from app.finance.presentation.http.finance_router import router as finance_router
 from app.plans.presentation.http.plan_router import router as plan_router
 from app.plans.presentation.http.public_plan_router import router as public_plan_router
@@ -68,9 +71,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 settings = get_settings()
 
 app = FastAPI(
-    title="Kojo's Hotspot API",
+    title="hotspot.kubifa API",
     version=__version__,
-    description="Kojo's Hotspot admin API (authenticated staff only).",
+    description="hotspot.kubifa admin API (authenticated staff only).",
     docs_url="/docs" if not settings.is_production else None,
     redoc_url=None,
     lifespan=lifespan,
@@ -99,6 +102,9 @@ app.include_router(public_voucher_router, prefix=settings.api_v1_prefix)
 app.include_router(finance_router, prefix=settings.api_v1_prefix)
 app.include_router(template_router, prefix=settings.api_v1_prefix)
 app.include_router(radius_router, prefix=settings.api_v1_prefix)
+# Static `/devices/topology`, `/devices/reserved-ips` and
+# `/devices/infrastructure` must be registered before `/devices/{device_id}`.
+app.include_router(infrastructure_router, prefix=settings.api_v1_prefix)
 app.include_router(device_router, prefix=settings.api_v1_prefix)
 app.include_router(device_files_router, prefix=settings.api_v1_prefix)
 app.include_router(session_router, prefix=settings.api_v1_prefix)

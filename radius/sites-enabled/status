@@ -1,5 +1,5 @@
 ##############################################################################
-# Kojo's Hotspot - FreeRADIUS status virtual server
+# hotspot.kubifa - FreeRADIUS status virtual server
 #
 # Repo path   : radius/sites-enabled/status
 # Mounted at  : /etc/freeradius/sites-enabled/status

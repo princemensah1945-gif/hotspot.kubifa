@@ -1,5 +1,5 @@
 -- =============================================================================
--- 01-radiusschema.sql  |  Kojo's Hotspot (KOJO'X)
+-- 01-radiusschema.sql  |  hotspot.kubifa
 --
 -- The STANDARD FreeRADIUS 3 MySQL schema (raddb/mods-config/sql/main/mysql/
 -- schema.sql from freeradius-server 3.2.10, plus the stock ippool schema).
@@ -11,18 +11,18 @@
 --      The stock file leaves the engine to the server default, which means a
 --      server configured with default-storage-engine=MyISAM would silently
 --      create non-transactional tables. MyISAM is unacceptable here: RADIUS
---      accounting writes and Kojo's voucher redemption must share transactions
+--      accounting writes and hotspot.kubifa voucher redemption must share transactions
 --      and survive crashes. Verify with:
 --        SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
 --         WHERE TABLE_SCHEMA = DATABASE() AND ENGINE <> 'InnoDB';   -- 0 rows
 --   2. `username` / `groupname` indexes are full-column instead of the stock
 --      32-character PREFIX index. MySQL cannot build a foreign key against a
---      prefix index, and the Kojo extension tables reference radcheck.username.
+--      prefix index, and the hotspot.kubifa extension tables reference radcheck.username.
 --      (Index width only - no column definition changed.)
 --   3. radacct gets the composite index (username, acctstoptime) required by
---      Kojo's "active/closed session per user" reporting.
+--      hotspot.kubifa "active/closed session per user" reporting.
 --   4. Charset/collation pinned to utf8mb4 / utf8mb4_0900_ai_ci so that
---      FreeRADIUS tables and Kojo tables can be joined and FK'ed together.
+--      FreeRADIUS tables and hotspot.kubifa tables can be joined and FK'ed together.
 -- =============================================================================
 
 SET NAMES utf8mb4;
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS radacct (
   PRIMARY KEY (radacctid),
   UNIQUE KEY acctuniqueid (acctuniqueid),
   KEY username (username),
-  -- Kojo requirement: per-user, time-ordered session lookups.
+  -- hotspot.kubifa requirement: per-user, time-ordered session lookups.
   KEY username_acctstoptime (username, acctstoptime),
   KEY framedipaddress (framedipaddress),
   KEY framedipv6address (framedipv6address),
@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS radacct (
 
 -- -----------------------------------------------------------------------------
 -- radcheck - per-user check attributes (Cleartext-Password, Expiration, ...)
--- Parent table for Kojo's users_meta.username foreign key.
+-- Parent table for hotspot.kubifa users_meta.username foreign key.
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS radcheck (
   id        int(11) unsigned NOT NULL auto_increment,
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS radpostauth (
 
 -- -----------------------------------------------------------------------------
 -- nas - known RADIUS clients. Unused while `read_clients = no` in the SQL
--- module; created now so Kojo's device management can start writing to it.
+-- module; created now so hotspot.kubifa device management can start writing to it.
 -- `secret` stays empty on purpose: real secrets live in the secret store.
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS nas (

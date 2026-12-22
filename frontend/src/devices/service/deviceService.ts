@@ -40,8 +40,17 @@ export interface Device {
   discovered_lan_ips: string[]
   discovered_hotspot_addresses: string[]
   discovered_services: DeviceServiceRow[]
+  discovered_hotspot_subnets: HotspotSubnetInfo[]
+  latency_ms: number | null
   created_at: string | null
   updated_at: string | null
+}
+
+export interface HotspotSubnetInfo {
+  subnet: string
+  gateway: string
+  interface: string
+  server_name: string
 }
 
 export interface DeviceSummary {
@@ -108,6 +117,103 @@ export interface DeviceListParams {
   branchId?: number
   status?: DeviceStatus
   search?: string
+}
+
+/* ------------------------------------------- infrastructure topology ---- */
+
+export type InfrastructureDeviceType =
+  | 'mikrotik_hap_ax3'
+  | 'cudy_ax3000_outdoor_ap'
+  | 'cudy_8port_managed_switch'
+  | 'unmanaged_switch'
+  | 'point_to_point'
+
+export type TopologyStatus = 'ONLINE' | 'OFFLINE' | 'UNKNOWN'
+export type ParentKind = 'router' | 'infrastructure'
+
+export interface TopologyNode {
+  key: string
+  kind: 'router' | 'infrastructure'
+  id: number
+  name: string
+  device_type: InfrastructureDeviceType
+  device_type_label: string
+  branch_id: number
+  branch_name: string | null
+  ip: string | null
+  status: TopologyStatus
+  latency_ms: number | null
+  last_check: string | null
+  parent_key: string | null
+  parent_name: string | null
+  parent_ip: string | null
+}
+
+export interface TopologyEdge {
+  source: string
+  target: string
+  online: boolean
+  status: TopologyStatus
+}
+
+export interface TopologyResponse {
+  nodes: TopologyNode[]
+  edges: TopologyEdge[]
+}
+
+export interface ReservedSubnetPool {
+  subnet: string
+  gateway: string
+  interface: string | null
+  server_name: string | null
+  reserved_ips: string[]
+  assigned_ips: string[]
+  available_ips: string[]
+}
+
+export interface ReservedIpPool {
+  branch_id: number
+  branch_name: string | null
+  router_id: number | null
+  router_configured: boolean
+  subnet: string | null
+  gateway: string | null
+  reserved_ips: string[]
+  assigned_ips: string[]
+  available_ips: string[]
+  pools: ReservedSubnetPool[]
+  message: string | null
+}
+
+export interface InfrastructureDeviceInput {
+  name: string
+  branch_id: number
+  parent_kind: ParentKind
+  parent_id: number
+  device_type: InfrastructureDeviceType
+  static_ip?: string | null
+  adopt_existing?: boolean
+}
+
+export interface InfrastructureDevice {
+  id: number
+  public_id: string
+  branch_id: number
+  branch_name: string | null
+  name: string
+  device_type: InfrastructureDeviceType
+  device_type_label: string
+  static_ip: string | null
+  parent_kind: ParentKind
+  parent_id: number | null
+  parent_key: string | null
+  parent_name: string | null
+  parent_ip: string | null
+  status: TopologyStatus
+  latency_ms: number | null
+  last_check: string | null
+  created_at: string | null
+  updated_at: string | null
 }
 
 /* ------------------------------------------------------ hotspot templates -- */
@@ -548,6 +654,32 @@ export const deviceService = {
 
   remove(id: number): Promise<null> {
     return apiFetch<null>(`/devices/${id}`, { method: 'DELETE' })
+  },
+
+  /* ------------------------------------------- infrastructure topology -- */
+
+  topology(branchId?: number, signal?: AbortSignal): Promise<TopologyResponse> {
+    const query = branchId ? `?branch_id=${branchId}` : ''
+    return apiFetch<TopologyResponse>(`/devices/topology${query}`, { signal })
+  },
+
+  reservedIps(
+    branchId: number,
+    routerId?: number,
+    signal?: AbortSignal,
+  ): Promise<ReservedIpPool> {
+    const query = new URLSearchParams({ branch_id: String(branchId) })
+    if (routerId) query.set('router_id', String(routerId))
+    return apiFetch<ReservedIpPool>(`/devices/reserved-ips?${query.toString()}`, {
+      signal,
+    })
+  },
+
+  createInfrastructure(input: InfrastructureDeviceInput): Promise<InfrastructureDevice> {
+    return apiFetch<InfrastructureDevice>('/devices/infrastructure', {
+      method: 'POST',
+      body: input,
+    })
   },
 }
 

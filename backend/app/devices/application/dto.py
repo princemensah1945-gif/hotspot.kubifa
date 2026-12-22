@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from app.devices.domain.entities.device import Device
+from app.devices.domain.entities.infrastructure_device import InfrastructureDevice
 from app.devices.domain.services.health_service import HealthReport, HealthStep
 
 
@@ -37,6 +38,8 @@ class DeviceDTO:
     discovered_lan_ips: list[str]
     discovered_hotspot_addresses: list[str]
     discovered_services: list[dict[str, Any]]
+    discovered_hotspot_subnets: list[dict[str, Any]]
+    latency_ms: int | None
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -63,6 +66,8 @@ class DeviceDTO:
             discovered_lan_ips=list(device.discovered_lan_ips),
             discovered_hotspot_addresses=list(device.discovered_hotspot_addresses),
             discovered_services=list(device.discovered_services),
+            discovered_hotspot_subnets=list(device.discovered_hotspot_subnets),
+            latency_ms=device.latency_ms,
             created_at=device.created_at,
             updated_at=device.updated_at,
         )
@@ -432,3 +437,118 @@ class HotspotNetworkDTO:
     pools: list[IpPoolDTO]
     leases: list[DhcpLeaseDTO]
     walled_garden: list[WalledGardenDTO]
+
+
+# --------------------------------------------- infrastructure topology ----
+@dataclass(frozen=True, slots=True)
+class InfrastructureDeviceDTO:
+    id: int
+    public_id: str
+    branch_id: int
+    branch_name: str | None
+    name: str
+    device_type: str
+    device_type_label: str
+    static_ip: str | None
+    parent_kind: str
+    parent_id: int | None
+    parent_key: str | None
+    parent_name: str | None
+    parent_ip: str | None
+    status: str
+    latency_ms: int | None
+    last_check: datetime | None
+    created_at: datetime | None
+    updated_at: datetime | None
+
+    @classmethod
+    def from_entity(
+        cls,
+        device: InfrastructureDevice,
+        *,
+        parent_name: str | None = None,
+        parent_ip: str | None = None,
+    ) -> "InfrastructureDeviceDTO":
+        if device.id is None:
+            raise ValueError(
+                "Infrastructure device must be persisted before it can be returned."
+            )
+        return cls(
+            id=device.id,
+            public_id=device.public_id,
+            branch_id=device.branch_id,
+            branch_name=device.branch_name,
+            name=device.name,
+            device_type=device.device_type,
+            device_type_label=device.device_type_label,
+            static_ip=device.static_ip,
+            parent_kind=device.parent_kind,
+            parent_id=device.parent_id,
+            parent_key=device.parent_key,
+            parent_name=parent_name,
+            parent_ip=parent_ip,
+            status=device.status,
+            latency_ms=device.latency_ms,
+            last_check=device.last_check,
+            created_at=device.created_at,
+            updated_at=device.updated_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TopologyNodeDTO:
+    key: str
+    kind: str
+    id: int
+    name: str
+    device_type: str
+    device_type_label: str
+    branch_id: int
+    branch_name: str | None
+    ip: str | None
+    status: str
+    latency_ms: int | None
+    last_check: datetime | None
+    parent_key: str | None
+    parent_name: str | None
+    parent_ip: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TopologyEdgeDTO:
+    source: str
+    target: str
+    online: bool
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class TopologyDTO:
+    nodes: list[TopologyNodeDTO]
+    edges: list[TopologyEdgeDTO]
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedSubnetPoolDTO:
+    subnet: str
+    gateway: str
+    interface: str | None
+    server_name: str | None
+    reserved_ips: list[str]
+    assigned_ips: list[str]
+    available_ips: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedIpPoolDTO:
+    branch_id: int
+    branch_name: str | None
+    router_id: int | None
+    router_configured: bool
+    subnet: str | None
+    gateway: str | None
+    reserved_ips: list[str]
+    assigned_ips: list[str]
+    available_ips: list[str]
+    pools: list[ReservedSubnetPoolDTO]
+    message: str | None

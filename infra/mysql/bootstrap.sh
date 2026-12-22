@@ -14,7 +14,7 @@
 #   `(1146) Table 'hotspot.kubifa.admin_users' doesn't exist`, and why the only
 #   previous cure was `docker compose down -v`.
 #
-#   Every statement in 01-radiusschema.sql / 02-kojo-extension.sql is already
+#   Every statement in 01-radiusschema.sql / 02-hotspot.kubifa-extension.sql is already
 #   idempotent (CREATE TABLE IF NOT EXISTS, plus a guarded ALTER for
 #   branches.device_status), so re-applying them on every boot is safe and
 #   repairs an empty, partial or drifted schema without deleting the volume.
@@ -63,7 +63,7 @@ done
 echo "db-init: MySQL reachable on $HOST:$PORT as $MYSQL_USER"
 
 # -------------------------------------------------------------- 2. schema ---
-for f in 01-radiusschema.sql 02-kojo-extension.sql; do
+for f in 01-radiusschema.sql 02-hotspot.kubifa-extension.sql; do
 	if [ ! -f "$DIR/$f" ]; then
 		echo "db-init: FATAL: $DIR/$f missing - upload infra/mysql to Dokploy 'files/'" >&2
 		exit 1
@@ -95,8 +95,8 @@ if [ "${DB_INIT_ROLES:-1}" = "1" ] && [ -n "${RADIUS_DB_USER:-}" ]; then
 		echo "db-init: NOTE: root is not reachable over TCP (MySQL binds root@localhost),"
 		echo "         so the FreeRADIUS account was not (re)created."
 		echo "         One-time fix, only if RADIUS authentication fails:"
-		echo "           docker exec dioresaconnect-mysql bash -c '. /docker-entrypoint-initdb.d/03-kojo-roles.sh'"
-		echo "           docker exec dioresaconnect-mysql bash -c '. /docker-entrypoint-initdb.d/04-kojo-role-passwords.sh'"
+		echo "           docker exec hotspot.kubifa-mysql bash -c '. /docker-entrypoint-initdb.d/03-hotspot.kubifa-roles.sh'"
+		echo "           docker exec hotspot.kubifa-mysql bash -c '. /docker-entrypoint-initdb.d/04-hotspot.kubifa-role-passwords.sh'"
 	fi
 fi
 

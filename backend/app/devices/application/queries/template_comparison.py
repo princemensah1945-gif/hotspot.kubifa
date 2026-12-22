@@ -235,15 +235,11 @@ def render_local(
     the local hash equals the bytes pushed to that router. Without a branch the
     `/b/<id>` segment is dropped, matching the catalogue preview.
     """
-    base = (portal_base_url or "").strip().rstrip("/")
-    if branch_id is None:
-        content = content.replace("/b/{{BRANCH_ID}}", "")
-        content = content.replace("{{BRANCH_ID}}", "")
-    else:
-        content = content.replace("{{BRANCH_ID}}", str(branch_id))
-    content = content.replace("{{PORTAL_BASE_URL}}", base)
-    entry = f"{base}/b/{branch_id}" if branch_id is not None else base
-    return content.replace("{{PORTAL_URL}}", entry)
+    from app.shared.template_security import render_template_content
+
+    return render_template_content(
+        content, portal_base_url, branch_id, allow_local_http=True
+    )
 
 
 def _sha256(text: str) -> str:

@@ -3,13 +3,21 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { Branch, BranchInput } from '@/branches/service/branchService'
 import { styles } from '@/core/global_theme/styles'
 import { ModelBase } from '@/core/ui/model_base'
+import { StatusBadge } from '@/core/ui/status'
 
-type TextField = 'name' | 'location' | 'timezone'
+type TextField =
+  | 'name'
+  | 'location'
+  | 'timezone'
+  | 'upload_capacity_mbps'
+  | 'download_capacity_mbps'
 
 interface FormValues {
   name: string
   location: string
   timezone: string
+  upload_capacity_mbps: string
+  download_capacity_mbps: string
   is_active: boolean
 }
 
@@ -17,7 +25,19 @@ const EMPTY_VALUES: FormValues = {
   name: '',
   location: '',
   timezone: 'UTC',
+  upload_capacity_mbps: '',
+  download_capacity_mbps: '',
   is_active: true,
+}
+
+function optionalText(value: number | null | undefined): string {
+  return value === null || value === undefined ? '' : String(value)
+}
+
+function optionalCapacity(value: string): number | null {
+  const text = value.trim()
+  if (!text) return null
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN
 }
 
 function valuesFrom(branch: Branch | null): FormValues {
@@ -26,6 +46,8 @@ function valuesFrom(branch: Branch | null): FormValues {
     name: branch.name,
     location: branch.location,
     timezone: branch.timezone,
+    upload_capacity_mbps: optionalText(branch.upload_capacity_mbps),
+    download_capacity_mbps: optionalText(branch.download_capacity_mbps),
     is_active: branch.is_active,
   }
 }
@@ -34,6 +56,12 @@ function validate(values: FormValues): Record<string, string> {
   const errors: Record<string, string> = {}
   if (!values.name.trim()) errors.name = 'Branch name is required.'
   if (!values.location.trim()) errors.location = 'Location is required.'
+  for (const field of ['upload_capacity_mbps', 'download_capacity_mbps'] as const) {
+    const parsed = optionalCapacity(values[field])
+    if (parsed !== null && (Number.isNaN(parsed) || parsed < 1 || parsed > 100_000)) {
+      errors[field] = 'Enter capacity in whole Mbps (1 to 100,000) or leave blank.'
+    }
+  }
   return errors
 }
 
@@ -98,6 +126,8 @@ export function BranchFormModal({
       name: values.name.trim(),
       location: values.location.trim(),
       timezone: values.timezone.trim() || 'UTC',
+      upload_capacity_mbps: optionalCapacity(values.upload_capacity_mbps),
+      download_capacity_mbps: optionalCapacity(values.download_capacity_mbps),
       is_active: values.is_active,
     }
 
@@ -178,6 +208,91 @@ export function BranchFormModal({
               <option value="Europe/London" />
               <option value="America/New_York" />
             </datalist>
+          </div>
+
+          <div className="grid gap-1.5 sm:col-span-2">
+            <span className={styles.form.label}>Hotspot subnets</span>
+            <div
+              className={`${FIELD_CLASS} flex min-h-[44px] items-center`}
+              id="branch-subnet"
+            >
+              {branch && branch.hotspot_subnets.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {branch.hotspot_subnets.map((subnet) => (
+                    <span
+                      key={subnet}
+                      className="rounded-md bg-[var(--bg-soft)] px-2 py-1 font-mono text-xs text-[var(--main-dark)]"
+                    >
+                      {subnet}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <StatusBadge label="Unknown" tone="unknown" />
+              )}
+            </div>
+            <p className="m-0 text-xs text-[var(--muted)]" id="branch-subnet-hint">
+              Auto-detected from the router tied to this branch. First 20 usable
+              IPs after each gateway are reserved for infrastructure hardware.
+            </p>
+          </div>
+
+          <div className="grid gap-1.5">
+            <label className={styles.form.label} htmlFor="branch-upload-capacity">
+              Upload Backhaul (Mbps)
+            </label>
+            <input
+              id="branch-upload-capacity"
+              className={FIELD_CLASS}
+              value={values.upload_capacity_mbps}
+              inputMode="numeric"
+              placeholder="e.g. 50"
+              disabled={isSaving}
+              aria-invalid={Boolean(fieldErrors.upload_capacity_mbps)}
+              aria-describedby={
+                fieldErrors.upload_capacity_mbps
+                  ? 'branch-upload-capacity-error'
+                  : undefined
+              }
+              onChange={(event) =>
+                setText('upload_capacity_mbps', event.target.value)
+              }
+            />
+            <FieldError
+              message={fieldErrors.upload_capacity_mbps}
+              id="branch-upload-capacity-error"
+            />
+          </div>
+
+          <div className="grid gap-1.5">
+            <label className={styles.form.label} htmlFor="branch-download-capacity">
+              Download Backhaul (Mbps)
+            </label>
+            <input
+              id="branch-download-capacity"
+              className={FIELD_CLASS}
+              value={values.download_capacity_mbps}
+              inputMode="numeric"
+              placeholder="e.g. 50"
+              disabled={isSaving}
+              aria-invalid={Boolean(fieldErrors.download_capacity_mbps)}
+              aria-describedby={
+                fieldErrors.download_capacity_mbps
+                  ? 'branch-download-capacity-error'
+                  : undefined
+              }
+              onChange={(event) =>
+                setText('download_capacity_mbps', event.target.value)
+              }
+            />
+            <FieldError
+              message={fieldErrors.download_capacity_mbps}
+              id="branch-download-capacity-error"
+            />
+            <p className="m-0 text-xs text-[var(--muted)]">
+              Real WAN capacity. Plans above this are blocked; the router gets a
+              shared PCQ queue at this limit.
+            </p>
           </div>
 
           <label className="flex items-start gap-3 rounded-lg border border-[var(--text)] px-3.5 py-3 sm:col-span-2">

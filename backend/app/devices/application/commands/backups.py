@@ -92,7 +92,7 @@ class CreateBackupHandler:
         if name.lower().endswith(".backup"):
             name = name[: -len(".backup")]
         if not name:
-            name = f"kojo-{device.host_ip.replace('.', '-')}-{self._clock():%Y%m%d-%H%M%S}"
+            name = f"hotspot.kubifa-{device.host_ip.replace('.', '-')}-{self._clock():%Y%m%d-%H%M%S}"
         if not _NAME_PATTERN.match(name):
             raise InvalidDevice(
                 "Backup name may only contain letters, digits, dot, dash and "

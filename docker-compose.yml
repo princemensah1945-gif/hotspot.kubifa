@@ -1,5 +1,5 @@
 # =============================================================================
-# dioresaconnect - DEVELOPMENT stack
+# hotspot.kubifa - DEVELOPMENT stack
 #
 #   docker compose up -d --build      # or: make up
 #
@@ -32,8 +32,8 @@ x-app-environment: &app-environment
   API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
   DB_HOST: mysql
   DB_PORT: "3306"
-  DB_NAME: ${MYSQL_DATABASE:-kojo}
-  DB_USER: ${MYSQL_USER:-kojo_app}
+  DB_NAME: ${MYSQL_DATABASE:-hotspot.kubifa}
+  DB_USER: ${MYSQL_USER:-hotspot.kubifa_app}
   DB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
   REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
@@ -60,6 +60,7 @@ x-app-environment: &app-environment
   # --- devices: portal + 7-step health gate ---
   # Walled-garden target the router redirects hotspot clients to.
   PORTAL_BASE_URL: ${PORTAL_BASE_URL:-http://localhost:8000}
+  HOTSPOT_BRAND_NAME: ${HOTSPOT_BRAND_NAME:-Kubifa Hotspot}
   DEVICE_TCP_TIMEOUT_SECONDS: ${DEVICE_TCP_TIMEOUT_SECONDS:-4}
   DEVICE_API_TIMEOUT_SECONDS: ${DEVICE_API_TIMEOUT_SECONDS:-8}
   DEVICE_PING_TARGET: ${DEVICE_PING_TARGET:-8.8.8.8}
@@ -97,14 +98,19 @@ x-app-environment: &app-environment
   VPN_HEALTH_INTERVAL_SECONDS: ${VPN_HEALTH_INTERVAL_SECONDS:-60}
   PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
   # --- plans + vouchers ---
-  VOUCHER_CODE_LENGTH: ${VOUCHER_CODE_LENGTH:-16}
+  VOUCHER_CODE_LENGTH: ${VOUCHER_CODE_LENGTH:-13}
   VOUCHER_BATCH_MAX_QUANTITY: ${VOUCHER_BATCH_MAX_QUANTITY:-5000}
   VOUCHER_LOCK_TTL_SECONDS: ${VOUCHER_LOCK_TTL_SECONDS:-120}
+  FUP_CHECK_INTERVAL_SECONDS: ${FUP_CHECK_INTERVAL_SECONDS:-60}
+  FUP_LIVE_CHECK_INTERVAL_SECONDS: ${FUP_LIVE_CHECK_INTERVAL_SECONDS:-10}
+  FUP_SAFETY_MARGIN_RATIO: ${FUP_SAFETY_MARGIN_RATIO:-0.95}
   # --- public portal rate limiting ---
   PUBLIC_RATE_LIMIT_ENABLED: ${PUBLIC_RATE_LIMIT_ENABLED:-true}
   PUBLIC_PURCHASE_RATE_LIMIT_ATTEMPTS: ${PUBLIC_PURCHASE_RATE_LIMIT_ATTEMPTS:-10}
   PUBLIC_REDEEM_RATE_LIMIT_ATTEMPTS: ${PUBLIC_REDEEM_RATE_LIMIT_ATTEMPTS:-10}
+  PUBLIC_SESSION_RATE_LIMIT_ATTEMPTS: ${PUBLIC_SESSION_RATE_LIMIT_ATTEMPTS:-60}
   PUBLIC_RATE_LIMIT_WINDOW_SECONDS: ${PUBLIC_RATE_LIMIT_WINDOW_SECONDS:-60}
+  TRUSTED_PROXIES: "${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}"
   # After a 429 on /public/redeem the portal locks Activate for this long.
   PUBLIC_REDEEM_COOLDOWN_SECONDS: ${PUBLIC_REDEEM_COOLDOWN_SECONDS:-300}
   # --- ExpressPay (hosted checkout) ---
@@ -118,7 +124,7 @@ x-app-environment: &app-environment
   # --- SMS backup copy of the voucher ---
   SMS_BASE_URL: ${SMS_BASE_URL:-}
   SMS_API_KEY: ${SMS_API_KEY:-}
-  SMS_SENDER_ID: ${SMS_SENDER_ID:-Kojo}
+  SMS_SENDER_ID: ${SMS_SENDER_ID:-hotspot.kubifa}
   SMS_TIMEOUT_SECONDS: ${SMS_TIMEOUT_SECONDS:-10}
   TZ: ${TZ:-UTC}
 
@@ -139,7 +145,7 @@ services:
   # ---------------------------------------------------------------------------
   mysql:
     image: mysql:8.0.40
-    container_name: dioresaconnect-mysql
+    container_name: hotspot.kubifa-mysql
     restart: unless-stopped
     command:
       - --character-set-server=utf8mb4
@@ -149,8 +155,8 @@ services:
       - --local-infile=0
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-kojo}
-      MYSQL_USER: ${MYSQL_USER:-kojo_app}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hotspot.kubifa}
+      MYSQL_USER: ${MYSQL_USER:-hotspot.kubifa_app}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
       # Consumed by the role-password init script during first boot.
       RADIUS_DB_USER: ${RADIUS_DB_USER:-radius}
@@ -174,7 +180,7 @@ services:
       timeout: 5s
       retries: 30
       start_period: 45s
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -182,7 +188,7 @@ services:
   # ---------------------------------------------------------------------------
   redis:
     image: redis:7.4.1-alpine
-    container_name: dioresaconnect-redis
+    container_name: hotspot.kubifa-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     volumes:
@@ -193,7 +199,7 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -203,7 +209,7 @@ services:
   # ---------------------------------------------------------------------------
   freeradius:
     image: freeradius/freeradius-server:3.2.10
-    container_name: dioresaconnect-freeradius
+    container_name: hotspot.kubifa-freeradius
     restart: unless-stopped
     depends_on:
       mysql:
@@ -211,7 +217,7 @@ services:
     environment:
       RADIUS_DB_HOST: mysql
       RADIUS_DB_PORT: "3306"
-      RADIUS_DB_NAME: ${MYSQL_DATABASE:-kojo}
+      RADIUS_DB_NAME: ${MYSQL_DATABASE:-hotspot.kubifa}
       RADIUS_DB_USER: ${RADIUS_DB_USER:-radius}
       RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:?set RADIUS_DB_PASSWORD in .env}
       RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET:?set RADIUS_SHARED_SECRET in .env}
@@ -243,7 +249,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -251,8 +257,8 @@ services:
   # ---------------------------------------------------------------------------
   backend:
     build: *backend-build
-    image: dioresaconnect-backend:dev
-    container_name: dioresaconnect-backend
+    image: hotspot.kubifa-backend:dev
+    container_name: hotspot.kubifa-backend
     restart: unless-stopped
     init: true
     depends_on:
@@ -289,7 +295,7 @@ services:
       retries: 12
       start_period: 20s
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -298,9 +304,9 @@ services:
   celery-worker:
     # Reuses the image built once by the `backend` service: building the same
     # tag from several services in parallel causes BuildKit to fail with
-    # `image "dioresaconnect-backend:dev": already exists`.
-    image: dioresaconnect-backend:dev
-    container_name: dioresaconnect-celery-worker
+    # `image "hotspot.kubifa-backend:dev": already exists`.
+    image: hotspot.kubifa-backend:dev
+    container_name: hotspot.kubifa-celery-worker
     restart: unless-stopped
     init: true
     depends_on:
@@ -336,7 +342,7 @@ services:
       retries: 5
       start_period: 30s
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -345,8 +351,8 @@ services:
   # ---------------------------------------------------------------------------
   celery-beat:
     # Same image as `backend`; see the note on celery-worker above.
-    image: dioresaconnect-backend:dev
-    container_name: dioresaconnect-celery-beat
+    image: hotspot.kubifa-backend:dev
+    container_name: hotspot.kubifa-celery-beat
     restart: unless-stopped
     init: true
     depends_on:
@@ -369,7 +375,7 @@ services:
       - --loglevel=${LOG_LEVEL:-INFO}
       - --schedule=/tmp/celerybeat-schedule
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -380,8 +386,8 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       target: development
-    image: dioresaconnect-frontend:dev
-    container_name: dioresaconnect-frontend
+    image: hotspot.kubifa-frontend:dev
+    container_name: hotspot.kubifa-frontend
     restart: unless-stopped
     depends_on:
       backend:
@@ -390,15 +396,11 @@ services:
       # Empty = same origin: the browser calls whatever host serves the SPA, and
       # Vite proxies /api to the backend. Required behind the Cloudflare Tunnel.
       FRONTEND_API_BASE_URL: ${FRONTEND_API_BASE_URL:-}
+      FRONTEND_BRAND_NAME: ${FRONTEND_BRAND_NAME:-Kubifa Hotspot}
       FRONTEND_API_PROXY_TARGET: http://backend:8000
       # Extra Host headers the dev server accepts (comma separated). Vite
       # enforces this list since 5.4.12; empty falls back to the built-in set.
       FRONTEND_ALLOWED_HOSTS: ${FRONTEND_ALLOWED_HOSTS:-}
-      # Support number for the portal's floating "( Get Voucher )" chat button.
-      # Empty = the button is not rendered at all.
-      FRONTEND_WHATSAPP_NUMBER: ${FRONTEND_WHATSAPP_NUMBER:-}
-      # Country code applied to numbers typed in local form (0xxxxxxxxx).
-      FRONTEND_WHATSAPP_COUNTRY_CODE: ${FRONTEND_WHATSAPP_COUNTRY_CODE:-233}
       TZ: ${TZ:-UTC}
     volumes:
       - ./frontend:/app
@@ -412,7 +414,7 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
   # ---------------------------------------------------------------------------
@@ -427,7 +429,7 @@ services:
   # ---------------------------------------------------------------------------
   wg-easy:
     image: ghcr.io/wg-easy/wg-easy:14
-    container_name: dioresaconnect-wg-easy
+    container_name: hotspot.kubifa-wg-easy
     restart: unless-stopped
     profiles: ["vpn"]
     network_mode: host
@@ -459,7 +461,7 @@ services:
   # ---------------------------------------------------------------------------
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: dioresaconnect-cloudflared
+    container_name: hotspot.kubifa-cloudflared
     restart: unless-stopped
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
@@ -467,7 +469,7 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy
-    networks: [dioresaconnect_net]
+    networks: [hotspot.kubifa_net]
     logging: *default-logging
 
 # -----------------------------------------------------------------------------
@@ -475,18 +477,18 @@ services:
 # -----------------------------------------------------------------------------
 volumes:
   mysql_data:
-    name: dioresaconnect_mysql_data
+    name: hotspot.kubifa_mysql_data
   redis_data:
-    name: dioresaconnect_redis_data
+    name: hotspot.kubifa_redis_data
   freeradius_data:
-    name: dioresaconnect_freeradius_data
+    name: hotspot.kubifa_freeradius_data
   wg_easy_data:
-    name: dioresaconnect_wg_easy_data
+    name: hotspot.kubifa_wg_easy_data
 
 # -----------------------------------------------------------------------------
 # Shared bridge network - every service talks to every other by service name.
 # -----------------------------------------------------------------------------
 networks:
-  dioresaconnect_net:
-    name: dioresaconnect_net
+  hotspot.kubifa_net:
+    name: hotspot.kubifa_net
     driver: bridge

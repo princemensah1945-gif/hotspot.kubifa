@@ -15,6 +15,9 @@ class UpdateBranchCommand:
     name: str | None = None
     location: str | None = None
     timezone: str | None = None
+    subnet: str | None = None
+    upload_capacity_mbps: int | None = None
+    download_capacity_mbps: int | None = None
     is_active: bool | None = None
 
 
@@ -33,6 +36,15 @@ class UpdateBranchHandler:
                 ("name", command.name),
                 ("location", command.location),
                 ("timezone", command.timezone),
+                ("subnet", command.subnet),
+                (
+                    "upload_capacity_mbps",
+                    command.upload_capacity_mbps,
+                ),
+                (
+                    "download_capacity_mbps",
+                    command.download_capacity_mbps,
+                ),
             )
             if value is not None
         }

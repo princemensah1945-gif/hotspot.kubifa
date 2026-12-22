@@ -8,6 +8,8 @@
 import { ApiError, apiFetch } from '@/core/api/client'
 
 export type BillingCycle = 'HOURS' | 'DAYS'
+export type PlanType = 'PAID' | 'FREE_TRIAL'
+export type TrialPolicy = 'CHARGE' | 'CUT_OFF' | 'RUN_DOWN'
 
 export interface Plan {
   id: number
@@ -17,10 +19,28 @@ export interface Plan {
   currency: string
   billing_cycle: BillingCycle
   duration: number
+  expiry_days: number
   upload_speed_mbps: number
   download_speed_mbps: number
   max_devices: number
   is_active: boolean
+  plan_type: PlanType
+  after_trial_policy: TrialPolicy
+  trial_daily_cap: number
+  trial_cooldown_hours: number
+  idle_timeout_minutes: number | null
+  data_limit_gb: number | null
+  burst_enabled: boolean
+  burst_multiplier: number | null
+  burst_upload_mbps: number | null
+  burst_download_mbps: number | null
+  burst_threshold_upload_mbps: number | null
+  burst_threshold_download_mbps: number | null
+  burst_time_seconds: number | null
+  fup_enabled: boolean
+  fup_trigger_gb: number | null
+  fup_reduced_upload_mbps: number | null
+  fup_reduced_download_mbps: number | null
   created_at: string | null
   updated_at: string | null
 }
@@ -53,10 +73,28 @@ export interface PlanInput {
   currency?: string
   billing_cycle: BillingCycle
   duration: number
+  expiry_days: number
   upload_speed_mbps: number
   download_speed_mbps: number
   max_devices: number
   is_active?: boolean
+  plan_type: PlanType
+  after_trial_policy?: TrialPolicy
+  trial_daily_cap?: number
+  trial_cooldown_hours?: number
+  idle_timeout_minutes: number | null
+  data_limit_gb: number | null
+  burst_enabled: boolean
+  burst_multiplier: number | null
+  burst_upload_mbps: number | null
+  burst_download_mbps: number | null
+  burst_threshold_upload_mbps: number | null
+  burst_threshold_download_mbps: number | null
+  burst_time_seconds: number | null
+  fup_enabled: boolean
+  fup_trigger_gb: number | null
+  fup_reduced_upload_mbps: number | null
+  fup_reduced_download_mbps: number | null
 }
 
 function toQuery(params: PlanListParams): string {

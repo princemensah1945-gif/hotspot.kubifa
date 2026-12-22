@@ -17,10 +17,28 @@ class PlanDTO:
     currency: str
     billing_cycle: str
     duration: int
+    expiry_days: int
     upload_speed_mbps: int
     download_speed_mbps: int
     max_devices: int
     is_active: bool
+    plan_type: str
+    after_trial_policy: str
+    trial_daily_cap: int
+    trial_cooldown_hours: int
+    idle_timeout_minutes: int | None
+    data_limit_gb: int | None
+    burst_enabled: bool
+    burst_multiplier: int | None
+    burst_upload_mbps: int | None
+    burst_download_mbps: int | None
+    burst_threshold_upload_mbps: int | None
+    burst_threshold_download_mbps: int | None
+    burst_time_seconds: int | None
+    fup_enabled: bool
+    fup_trigger_gb: int | None
+    fup_reduced_upload_mbps: int | None
+    fup_reduced_download_mbps: int | None
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -36,10 +54,28 @@ class PlanDTO:
             currency=plan.currency,
             billing_cycle=plan.billing_cycle.value,
             duration=plan.duration,
+            expiry_days=plan.expiry_days,
             upload_speed_mbps=plan.upload_speed_mbps,
             download_speed_mbps=plan.download_speed_mbps,
             max_devices=plan.max_devices,
             is_active=plan.is_active,
+            plan_type=plan.plan_type.value,
+            after_trial_policy=plan.after_trial_policy.value,
+            trial_daily_cap=plan.trial_daily_cap,
+            trial_cooldown_hours=plan.trial_cooldown_hours,
+            idle_timeout_minutes=plan.idle_timeout_minutes,
+            data_limit_gb=plan.data_limit_gb,
+            burst_enabled=plan.burst_enabled,
+            burst_multiplier=plan.burst_multiplier,
+            burst_upload_mbps=plan.burst_upload_mbps,
+            burst_download_mbps=plan.burst_download_mbps,
+            burst_threshold_upload_mbps=plan.burst_threshold_upload_mbps,
+            burst_threshold_download_mbps=plan.burst_threshold_download_mbps,
+            burst_time_seconds=plan.burst_time_seconds,
+            fup_enabled=plan.fup_enabled,
+            fup_trigger_gb=plan.fup_trigger_gb,
+            fup_reduced_upload_mbps=plan.fup_reduced_upload_mbps,
+            fup_reduced_download_mbps=plan.fup_reduced_download_mbps,
             created_at=plan.created_at,
             updated_at=plan.updated_at,
         )

@@ -48,6 +48,10 @@ class DashboardRepository(Protocol):
 
     def max_capacity(self) -> int: ...
 
+    def free_trial_stats(self, *, since: datetime) -> tuple[int, int]:
+        """Return ``(daily_cap, claims)`` globally for active free trials."""
+        ...
+
     def active_alert_counts(self) -> tuple[int, int]:
         """Return ``(critical_active, warning_active)``."""
         ...

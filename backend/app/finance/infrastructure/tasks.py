@@ -5,7 +5,11 @@ from __future__ import annotations
 import logging
 
 from app.celery.celery import celery
+from app.finance.application.commands.process_webhook import (
+    fulfill_transaction,
+)
 from app.finance.application.commands.reconcile_pending import ReconcilePending
+from app.finance.domain.entities.transaction import FulfillmentStatus
 from app.finance.infrastructure.payment.express_pay_gateway import (
     ExpressPayFinanceGateway,
 )
@@ -44,6 +48,49 @@ def reconcile_pending_transactions(limit: int = 100) -> dict[str, int]:
             "checked": result.checked,
             "confirmed": result.confirmed,
             "failed": result.failed,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+@celery.task(name="finance.retry_fulfillments")
+def retry_fulfillments(limit: int = 50) -> dict[str, int]:
+    """Retry voucher provisioning for SUCCESS payments not yet fulfilled."""
+    session = get_session_factory()()
+    try:
+        repository = SqlAlchemyTransactionRepository(session)
+        publisher = build_payment_succeeded_publisher(session)
+        rows = repository.unfulfilled_success(limit=limit)
+
+        fulfilled = 0
+        failed = 0
+        for transaction in rows:
+            if transaction.fulfillment_status is FulfillmentStatus.DONE:
+                continue
+            fulfill_transaction(
+                transaction=transaction,
+                publisher=publisher,
+                repository=repository,
+            )
+            if transaction.fulfillment_status is FulfillmentStatus.DONE:
+                fulfilled += 1
+            else:
+                failed += 1
+
+        session.commit()
+        logger.info(
+            "Retried %s unfulfilled payments (%s fulfilled, %s failed)",
+            len(rows),
+            fulfilled,
+            failed,
+        )
+        return {
+            "checked": len(rows),
+            "fulfilled": fulfilled,
+            "failed": failed,
         }
     except Exception:
         session.rollback()

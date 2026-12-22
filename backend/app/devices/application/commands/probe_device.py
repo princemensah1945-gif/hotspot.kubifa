@@ -105,6 +105,11 @@ def apply_report_to_device(device: Device, report: HealthReport) -> None:
             if _was_read(services, "services")
             else device.discovered_services
         ),
+        hotspot_subnets=(
+            report.hotspot_subnets
+            if _was_read(hotspot, "subnets")
+            else device.discovered_hotspot_subnets
+        ),
     )
     device.set_os_version(report.os_version)
     device.mark_checked(report.status, report.checked_at)

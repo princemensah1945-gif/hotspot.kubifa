@@ -21,10 +21,18 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.shared.template_security import (
+    TemplateSecurityError,
+    render_template_content,
+    validate_template_content,
+)
 from app.templates.domain.exceptions import InvalidTemplate
 
 #: Portal origin - same name as the `PORTAL_BASE_URL` environment variable.
 PORTAL_PLACEHOLDER = "{{PORTAL_BASE_URL}}"
+
+#: Configurable brand name - env `HOTSPOT_BRAND_NAME`.
+BRAND_PLACEHOLDER = "{{BRAND_NAME}}"
 
 #: The device's branch - same name as the `devices.branch_id` column.
 BRANCH_PLACEHOLDER = "{{BRANCH_ID}}"
@@ -99,10 +107,16 @@ class Template:
             self.content.count(PORTAL_PLACEHOLDER)
             + self.content.count(BRANCH_PLACEHOLDER)
             + self.content.count(LEGACY_PORTAL_URL_PLACEHOLDER)
+            + self.content.count(BRAND_PLACEHOLDER)
         )
 
     # ----------------------------------------------------------- behaviour --
-    def render(self, portal_base_url: str, branch_id: int | None = None) -> str:
+    def render(
+        self,
+        portal_base_url: str,
+        branch_id: int | None = None,
+        brand_name: str | None = None,
+    ) -> str:
         """Return the content with the portal placeholders substituted.
 
         * `{{PORTAL_BASE_URL}}` -> the portal origin (env PORTAL_BASE_URL).
@@ -113,21 +127,16 @@ class Template:
         A trailing slash is stripped so `{{PORTAL_BASE_URL}}/path` never becomes
         `https://host//path`.
         """
-        base = (portal_base_url or "").strip().rstrip("/")
-        content = self.content
-
-        if branch_id is None:
-            # Preview: no device, so emit the root portal instead of "/b/".
-            content = content.replace(f"/b/{BRANCH_PLACEHOLDER}", "")
-            content = content.replace(BRANCH_PLACEHOLDER, "")
-        else:
-            content = content.replace(BRANCH_PLACEHOLDER, str(branch_id))
-
-        content = content.replace(PORTAL_PLACEHOLDER, base)
-
-        # Deprecated spelling, kept working for rows seeded before the rename.
-        entry = f"{base}/b/{branch_id}" if branch_id is not None else base
-        return content.replace(LEGACY_PORTAL_URL_PLACEHOLDER, entry)
+        try:
+            return render_template_content(
+                self.content,
+                portal_base_url,
+                branch_id,
+                brand_name,
+                allow_local_http=True,
+            )
+        except TemplateSecurityError as exc:
+            raise InvalidTemplate(str(exc)) from exc
 
     def rename(self, name: str) -> None:
         cleaned = (name or "").strip()
@@ -142,6 +151,10 @@ class Template:
     def replace_content(self, content: str) -> None:
         if content is None:
             raise InvalidTemplate("Template content is required.")
+        try:
+            validate_template_content(content)
+        except TemplateSecurityError as exc:
+            raise InvalidTemplate(str(exc)) from exc
         self.content = content
 
 

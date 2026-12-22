@@ -120,8 +120,14 @@ class FtpAdapter:
         except ftplib.error_perm as exc:
             self._close_quietly(client)
             raise FileTransferAuthError(str(exc) or None) from exc
-        except (OSError, ftplib.all_errors) as exc:
+        except (OSError, *ftplib.all_errors) as exc:
             self._close_quietly(client)
+            if isinstance(exc, ConnectionRefusedError):
+                raise FileTransferError(
+                    f"FTP is not enabled on {self._host}:{self._port} "
+                    "(connection refused). Enable the 'ftp' service under "
+                    "/ip/service on the router, or set FILE_TRANSFER_PROTOCOL=sftp."
+                ) from exc
             raise FileTransferError(
                 f"Cannot open FTP to {self._host}:{self._port}: {exc}"
             ) from exc

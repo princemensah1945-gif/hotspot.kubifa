@@ -1,17 +1,64 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Navigate, useParams, useSearchParams } from 'react-router-dom'
 
+import { ApiError } from '@/core/api/client'
 import { styles } from '@/core/global_theme/styles'
+import { ModelBase } from '@/core/ui/model_base'
 import { NoPlansNotice } from '@/plans/component/NoPlansNotice'
 import { PlanCard } from '@/plans/component/PlanCard'
 import { PlanPurchaseModal } from '@/plans/component/PlanPurchaseModal'
 import { VoucherCard } from '@/plans/component/VoucherCard'
+import { usePortalContext } from '@/plans/hook/usePortalContext'
 import { usePublicPlans } from '@/plans/hook/usePublicPlans'
+import {
+  clearPendingPayment,
+  readPendingPayment,
+  savePendingPayment,
+} from '@/plans/service/paymentReturn'
 import {
   publicPlanService,
   purchaseErrorMessage,
   type PublicPlan,
 } from '@/plans/service/publicPlanService'
+import {
+  parseAllowedRouterLoginUrl,
+  submitToRouter,
+} from '@/vouchers/service/routerLogin'
+import { publicVoucherService } from '@/vouchers/service/publicVoucherService'
+
+/**
+ * Older return URLs carried the signed token in the query string, which
+ * ExpressPay then suffixed with `?order-id=...&token=...`. Cut anything after
+ * the injected `?` so the legacy link still verifies.
+ */
+function sanitizePaymentToken(raw: string | null): string | null {
+  if (!raw) return null
+  const end = raw.indexOf('?')
+  const cleaned = (end === -1 ? raw : raw.slice(0, end)).trim()
+  return cleaned || null
+}
+
+async function connectVoucherToRouter(
+  voucherCode: string,
+  handoffToken: string,
+  branchId: number,
+): Promise<void> {
+  const handoff = await publicVoucherService.handoff({
+    voucher_code: voucherCode,
+    handoff_token: handoffToken,
+  })
+  if (!handoff.router_login_url) {
+    throw new Error('Router login endpoint is not available')
+  }
+  const loginUrl = parseAllowedRouterLoginUrl(handoff.router_login_url)
+  const sessionPath = `/b/${branchId}/session`
+  submitToRouter(
+    loginUrl,
+    handoff.username,
+    handoff.password,
+    new URL(sessionPath, window.location.origin).toString(),
+  )
+}
 
 /**
  * Branch portal (`/b/:branchId`) - the page a hotspot client is redirected to.
@@ -21,59 +68,271 @@ import {
  * (see `MainLayout`). The bare `/` route is the owner view and keeps Login.
  */
 export function BranchPortalPage() {
-  const { branchId: rawBranchId } = useParams<{ branchId: string }>()
+  const {
+    branchId: rawBranchId,
+    paymentRef: routePaymentRef,
+    paymentToken: routePaymentToken,
+  } = useParams<{
+    branchId: string
+    paymentRef?: string
+    paymentToken?: string
+  }>()
   const [searchParams] = useSearchParams()
 
-  // The router's interception page forwards the client MAC; checkout needs it
-  // so the voucher is provisioned for the device that is actually connecting.
-  const macAddress = searchParams.get('mac') ?? ''
+  // Router hint only: it must be verified by the backend and exchanged for a
+  // signed context token before purchase/redeem is allowed.
+  const parsedBranchId = Number(rawBranchId)
+  const isValidBranch = Number.isInteger(parsedBranchId) && parsedBranchId > 0
+  const [pendingPayment] = useState(() =>
+    readPendingPayment(isValidBranch ? parsedBranchId : null),
+  )
+  // ExpressPay appends ?order-id=<ref>&token=<ws_token> to the return URL, so
+  // the signed context comes from the path; query params are legacy fallbacks.
+  const queryPaymentToken = searchParams.get('payment_token')
+  const paymentRef =
+    routePaymentRef ??
+    searchParams.get('payment_ref') ??
+    searchParams.get('order-id') ??
+    pendingPayment?.reference ??
+    ''
+  const paymentToken =
+    routePaymentToken ??
+    sanitizePaymentToken(queryPaymentToken) ??
+    pendingPayment?.paymentToken ??
+    ''
+  const macHint = searchParams.get('mac') ?? pendingPayment?.mac ?? ''
+  const {
+    portalToken,
+    macAddress,
+    isLoading: isContextLoading,
+    error: contextError,
+  } = usePortalContext(isValidBranch ? parsedBranchId : null, macHint)
+
+  const [paymentState, setPaymentState] = useState<
+    'idle' | 'pending' | 'connecting' | 'done' | 'error'
+  >('idle')
+  const [paymentError, setPaymentError] = useState<string | null>(null)
 
   const [buyingPlanId, setBuyingPlanId] = useState<number | null>(null)
   const [selectedPlan, setSelectedPlan] = useState<PublicPlan | null>(null)
   const [buyError, setBuyError] = useState<string | null>(null)
-
-  const parsed = Number(rawBranchId)
-  const isValidBranch = Number.isInteger(parsed) && parsed > 0
+  const [claimedVoucherCode, setClaimedVoucherCode] = useState<string | null>(
+    null,
+  )
+  const [claimedHandoffToken, setClaimedHandoffToken] = useState<string | null>(
+    null,
+  )
+  const [isConnecting, setIsConnecting] = useState(false)
+  const [connectError, setConnectError] = useState<string | null>(null)
 
   // `null` = no branch in the URL; the hook then stays idle.
   const { plans, isLoading, error } = usePublicPlans(
-    isValidBranch ? parsed : null,
+    isValidBranch ? parsedBranchId : null,
   )
 
   /** Buy asks for the MoMo number first; checkout starts from the dialog. */
   function openCheckout(plan: PublicPlan) {
-    if (!macAddress || buyingPlanId !== null) return
+    if (!portalToken || isContextLoading || buyingPlanId !== null) return
     setBuyError(null)
+    setClaimedVoucherCode(null)
+    setClaimedHandoffToken(null)
+    setConnectError(null)
+    setIsConnecting(false)
     setSelectedPlan(plan)
   }
 
   function closeCheckout() {
-    if (buyingPlanId !== null) return
+    if (buyingPlanId !== null || isConnecting) return
     setSelectedPlan(null)
     setBuyError(null)
+    setClaimedVoucherCode(null)
+    setClaimedHandoffToken(null)
+    setConnectError(null)
+    setIsConnecting(false)
+  }
+
+  async function handleRequestOtp(phone: string) {
+    if (!selectedPlan || !portalToken) return
+    await publicPlanService.requestTrialOtp({
+      phone,
+      plan_id: selectedPlan.id,
+      branch_id: selectedPlan.branch_id,
+      portal_token: portalToken,
+    })
+  }
+
+  async function handleVerifyOtp(phone: string, code: string) {
+    if (!selectedPlan) return
+    const result = await publicPlanService.verifyTrialOtp({
+      phone,
+      plan_id: selectedPlan.id,
+      branch_id: selectedPlan.branch_id,
+      code,
+    })
+    if (!result.verified) {
+      throw new Error('Invalid or expired verification code.')
+    }
   }
 
   async function handlePay(phone: string) {
-    if (!selectedPlan || buyingPlanId !== null) return
+    if (!selectedPlan || !portalToken || buyingPlanId !== null) return
 
     setBuyError(null)
     setBuyingPlanId(selectedPlan.id)
 
     try {
-      const { checkout_url: checkoutUrl } = await publicPlanService.purchase({
+      const result = await publicPlanService.purchase({
         plan_id: selectedPlan.id,
-        mac_address: macAddress,
+        portal_token: portalToken,
         // Named by the customer and stored on the ledger row: the webhook
         // uses it to SMS the voucher code after payment.
         phone,
       })
+      if (result.voucher_code) {
+        // Free-trial claim: the voucher is already provisioned and the
+        // response carries the one-time handoff used once the customer taps
+        // OK to auto-connect this device.
+        setClaimedVoucherCode(result.voucher_code)
+        setClaimedHandoffToken(result.handoff_token ?? null)
+        setBuyingPlanId(null)
+        return
+      }
+      if (!result.checkout_url) {
+        setBuyError('Could not start the payment. Please try again.')
+        setBuyingPlanId(null)
+        return
+      }
+      const returnMac = macAddress ?? macHint
+      if (result.payment_token && returnMac) {
+        savePendingPayment({
+          branchId: parsedBranchId,
+          mac: returnMac,
+          reference: result.reference,
+          paymentToken: result.payment_token,
+        })
+      } else {
+        clearPendingPayment()
+      }
       // Hand the customer to ExpressPay; the webhook provisions the voucher.
-      window.location.assign(checkoutUrl)
+      window.location.assign(result.checkout_url)
     } catch (cause) {
       setBuyError(purchaseErrorMessage(cause))
       setBuyingPlanId(null)
     }
   }
+
+  /**
+   * Called when the customer taps OK on the claimed free-trial voucher.
+   * Exchanges the handoff token for router credentials and posts the hotspot
+   * login form so the device gets internet immediately.
+   */
+  async function handleConnectClaimed() {
+    if (!claimedVoucherCode || isConnecting) return
+    if (!claimedHandoffToken) {
+      setConnectError(
+        'Could not connect automatically. Type your voucher code on the portal to get online.',
+      )
+      return
+    }
+    setConnectError(null)
+    setIsConnecting(true)
+    try {
+      await connectVoucherToRouter(
+        claimedVoucherCode,
+        claimedHandoffToken,
+        parsedBranchId,
+      )
+    } catch (cause) {
+      const reason =
+        cause instanceof Error &&
+        !(cause instanceof ApiError) &&
+        cause.message
+          ? cause.message
+          : 'Could not connect automatically.'
+      setConnectError(
+        `${reason} Type your voucher code on the portal to get online.`,
+      )
+      setIsConnecting(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!isValidBranch || !paymentRef || !paymentToken) return
+    let cancelled = false
+    let timer: number | undefined
+    let attempts = 0
+
+    const poll = async () => {
+      if (cancelled) return
+      try {
+        const result = await publicVoucherService.paymentStatus(
+          paymentRef,
+          paymentToken,
+        )
+        if (cancelled) return
+        if (result.status === 'failed') {
+          clearPendingPayment()
+          setPaymentState('error')
+          setPaymentError(
+            result.message ?? 'Payment was not completed. Please try again.',
+          )
+          return
+        }
+        if (result.status === 'paid' && result.voucher_code && result.handoff_token) {
+          setPaymentState('connecting')
+          try {
+            await connectVoucherToRouter(
+              result.voucher_code,
+              result.handoff_token,
+              parsedBranchId,
+            )
+            clearPendingPayment()
+            if (!cancelled) setPaymentState('done')
+          } catch (cause) {
+            if (cancelled) return
+            const reason =
+              cause instanceof Error && cause.message
+                ? cause.message
+                : 'Could not connect automatically.'
+            setPaymentState('error')
+            setPaymentError(
+              `${reason} Check your SMS for the voucher code and type it on the portal.`,
+            )
+          }
+          return
+        }
+        setPaymentState('pending')
+        attempts += 1
+        if (attempts >= 45) {
+          setPaymentState('error')
+          setPaymentError(
+            'Payment is taking longer than expected. Check your SMS for the voucher code, or refresh this page to keep checking.',
+          )
+          return
+        }
+        timer = window.setTimeout(() => void poll(), 2000)
+      } catch {
+        if (cancelled) return
+        attempts += 1
+        if (attempts >= 45) {
+          setPaymentState('error')
+          setPaymentError(
+            'Could not confirm the payment right now. Check your SMS for the voucher code.',
+          )
+          return
+        }
+        timer = window.setTimeout(() => void poll(), 2500)
+      }
+    }
+
+    setPaymentState('pending')
+    setPaymentError(null)
+    void poll()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [isValidBranch, parsedBranchId, paymentRef, paymentToken])
 
   // A malformed branch id (/b/abc, /b/0) is not a catalogue: send the visitor
   // to the root portal instead of rendering an empty branch page.
@@ -85,15 +344,44 @@ export function BranchPortalPage() {
         Available Access Bundles
       </h1>
 
+      <a
+        href="https://data.kubifa.com"
+        target="_blank"
+        rel="noreferrer noopener"
+        className="group relative mt-5 block overflow-hidden rounded-2xl border border-[var(--text)] bg-black text-white shadow-sm"
+      >
+        <img
+          src="/data-kubifa-banner.png"
+          alt="Kubifa data bundles"
+          className="h-56 w-full object-cover object-top opacity-70 transition duration-300 group-hover:scale-[1.03] sm:h-64"
+        />
+        <span className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/60 to-transparent" />
+        <span className="absolute inset-0 flex flex-col justify-center gap-1 px-5 py-4 sm:px-7">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-400">
+            Kubifa Data
+          </span>
+          <span className="text-lg font-extrabold leading-tight text-white sm:text-2xl">
+            Buy your telecom data from here
+          </span>
+          <span className="text-xs text-neutral-300 sm:text-sm">
+            MTN &middot; Telecel &middot; AT &mdash; instant delivery at
+            data.kubifa.com
+          </span>
+          <span className="mt-2 inline-flex w-fit items-center gap-1 rounded-full bg-[#facc15] px-3 py-1.5 text-xs font-bold text-black">
+            Visit data.kubifa.com &rarr;
+          </span>
+        </span>
+      </a>
+
       {/* Voucher takes the full first row; the bundles follow below it. */}
       <div className="mt-6 grid gap-5">
-        <VoucherCard />
+        <VoucherCard portalToken={portalToken} />
 
-        {error ? (
+        {contextError || error ? (
           <p role="alert" className={styles.form.notice}>
-            {error}
+            {contextError || error}
           </p>
-        ) : isLoading ? (
+        ) : isLoading || isContextLoading ? (
           <div
             aria-live="polite"
             className="grid place-items-center rounded-full bg-[var(--bg-soft)] p-6"
@@ -110,7 +398,7 @@ export function BranchPortalPage() {
                 plan={plan}
                 onBuy={openCheckout}
                 isBuying={buyingPlanId === plan.id}
-                canBuy={macAddress !== ''}
+                canBuy={Boolean(portalToken) && !isContextLoading}
               />
             ))}
           </ul>
@@ -120,13 +408,76 @@ export function BranchPortalPage() {
       </div>
 
       <PlanPurchaseModal
-        key={selectedPlan?.id ?? 'closed'}
+        key={`${selectedPlan?.id ?? 'closed'}:${claimedVoucherCode ?? ''}`}
         plan={selectedPlan}
         isBusy={buyingPlanId !== null}
         error={buyError}
+        claimedVoucherCode={claimedVoucherCode}
+        isConnecting={isConnecting}
+        connectError={connectError}
+        onConnect={handleConnectClaimed}
         onClose={closeCheckout}
         onPay={handlePay}
+        onRequestOtp={handleRequestOtp}
+        onVerifyOtp={handleVerifyOtp}
       />
+
+      {paymentState !== 'idle' ? (
+        <ModelBase
+          open
+          title={
+            paymentState === 'error'
+              ? 'Payment status'
+              : paymentState === 'connecting'
+                ? 'Connecting you...'
+                : paymentState === 'done'
+                  ? 'You are connected'
+                  : 'Confirming your payment...'
+          }
+          description={
+            paymentState === 'pending'
+              ? 'Please wait while we confirm your payment and connect this device.'
+              : undefined
+          }
+          titleId="payment-status-title"
+          onClose={() => {
+            if (paymentState === 'pending' || paymentState === 'connecting') return
+            setPaymentState('idle')
+            setPaymentError(null)
+          }}
+          isBusy={paymentState === 'pending' || paymentState === 'connecting'}
+          panelClassName="max-w-md"
+        >
+          <div className="grid gap-4">
+            {paymentState === 'error' ? (
+              <>
+                <p role="alert" className={styles.form.notice}>
+                  {paymentError}
+                </p>
+                <button
+                  type="button"
+                  className={styles.button.primary}
+                  onClick={() => {
+                    clearPendingPayment()
+                    setPaymentState('idle')
+                    setPaymentError(null)
+                  }}
+                >
+                  Close
+                </button>
+              </>
+            ) : (
+              <p className={`m-0 ${styles.text.hint}`}>
+                {paymentState === 'connecting'
+                  ? 'Payment confirmed. Connecting this device to the hotspot...'
+                  : paymentState === 'done'
+                    ? 'You are now online.'
+                    : 'Confirming payment, provisioning your voucher and preparing auto-login...'}
+              </p>
+            )}
+          </div>
+        </ModelBase>
+      ) : null}
     </section>
   )
 }

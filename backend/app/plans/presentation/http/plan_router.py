@@ -59,8 +59,9 @@ def get_create_plan_handler(
 
 def get_update_plan_handler(
     repository: PlanRepository = Depends(get_plan_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
 ) -> UpdatePlanHandler:
-    return UpdatePlanHandler(repository)
+    return UpdatePlanHandler(repository, branches)
 
 
 def get_delete_plan_handler(
@@ -85,10 +86,32 @@ class CreatePlanRequest(BaseModel):
     currency: str = Field(default="GHS", min_length=3, max_length=3)
     billing_cycle: Literal["HOURS", "DAYS"]
     duration: int = Field(gt=0, le=3650)
+    expiry_days: int = Field(default=30, ge=1, le=3650)
     upload_speed_mbps: int = Field(gt=0, le=100_000)
     download_speed_mbps: int = Field(gt=0, le=100_000)
     max_devices: int = Field(default=1, ge=1, le=100)
     is_active: bool = True
+    plan_type: Literal["PAID", "FREE_TRIAL"] = "PAID"
+    after_trial_policy: Literal["CHARGE", "CUT_OFF", "RUN_DOWN"] = "CUT_OFF"
+    trial_daily_cap: int = Field(default=50, ge=1, le=100_000)
+    trial_cooldown_hours: int = Field(default=24, ge=0, le=8_760)
+    idle_timeout_minutes: int | None = Field(default=None, ge=1, le=10_080)
+    data_limit_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_enabled: bool = False
+    burst_multiplier: Literal[2, 3, 5, 10] | None = None
+    burst_upload_mbps: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_download_mbps: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_threshold_upload_mbps: int | None = Field(
+        default=None, ge=1, le=1_000_000
+    )
+    burst_threshold_download_mbps: int | None = Field(
+        default=None, ge=1, le=1_000_000
+    )
+    burst_time_seconds: int | None = Field(default=None, ge=1, le=86_400)
+    fup_enabled: bool = False
+    fup_trigger_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    fup_reduced_upload_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    fup_reduced_download_mbps: int | None = Field(default=None, ge=1, le=100_000)
 
 
 class UpdatePlanRequest(BaseModel):
@@ -101,6 +124,7 @@ class UpdatePlanRequest(BaseModel):
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     billing_cycle: Literal["HOURS", "DAYS"] | None = None
     duration: int | None = Field(default=None, gt=0, le=3650)
+    expiry_days: int | None = Field(default=None, ge=1, le=3650)
     upload_speed_mbps: int | None = Field(default=None, gt=0, le=100_000)
     download_speed_mbps: int | None = Field(default=None, gt=0, le=100_000)
     max_devices: int | None = Field(default=None, ge=1, le=100)
@@ -108,6 +132,27 @@ class UpdatePlanRequest(BaseModel):
         default=None,
         description="Set to false to disable the plan for new purchases/vouchers.",
     )
+    plan_type: Literal["PAID", "FREE_TRIAL"] | None = None
+    after_trial_policy: Literal["CHARGE", "CUT_OFF", "RUN_DOWN"] | None = None
+    trial_daily_cap: int | None = Field(default=None, ge=1, le=100_000)
+    trial_cooldown_hours: int | None = Field(default=None, ge=0, le=8_760)
+    idle_timeout_minutes: int | None = Field(default=None, ge=1, le=10_080)
+    data_limit_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_enabled: bool | None = None
+    burst_multiplier: Literal[2, 3, 5, 10] | None = None
+    burst_upload_mbps: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_download_mbps: int | None = Field(default=None, ge=1, le=1_000_000)
+    burst_threshold_upload_mbps: int | None = Field(
+        default=None, ge=1, le=1_000_000
+    )
+    burst_threshold_download_mbps: int | None = Field(
+        default=None, ge=1, le=1_000_000
+    )
+    burst_time_seconds: int | None = Field(default=None, ge=1, le=86_400)
+    fup_enabled: bool | None = None
+    fup_trigger_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    fup_reduced_upload_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    fup_reduced_download_mbps: int | None = Field(default=None, ge=1, le=100_000)
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> "UpdatePlanRequest":
@@ -126,10 +171,28 @@ class PlanResponse(BaseModel):
     currency: str
     billing_cycle: str
     duration: int
+    expiry_days: int
     upload_speed_mbps: int
     download_speed_mbps: int
     max_devices: int
     is_active: bool
+    plan_type: str
+    after_trial_policy: str
+    trial_daily_cap: int
+    trial_cooldown_hours: int
+    idle_timeout_minutes: int | None
+    data_limit_gb: int | None
+    burst_enabled: bool
+    burst_multiplier: int | None
+    burst_upload_mbps: int | None
+    burst_download_mbps: int | None
+    burst_threshold_upload_mbps: int | None
+    burst_threshold_download_mbps: int | None
+    burst_time_seconds: int | None
+    fup_enabled: bool
+    fup_trigger_gb: int | None
+    fup_reduced_upload_mbps: int | None
+    fup_reduced_download_mbps: int | None
     created_at: datetime | None
     updated_at: datetime | None
 

@@ -3,21 +3,41 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo&rsquo;s Community Network - Connection error</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}" />
+  <title>{{BRAND_NAME}} - Connection error</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: #f4f6fb;
+      color: #101828;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main {
+      max-width: 440px;
+      padding: 24px;
+      background: #ffffff;
+      border: 1px solid #e4e7ec;
+      border-radius: 16px;
+    }
+    h1 { margin: 0 0 12px; font-size: 24px; }
+    p { margin: 0 0 12px; color: #475467; line-height: 1.5; }
+    a { color: #0f766e; font-weight: 700; }
+  </style>
 </head>
-<body class="kojo-hotspot">
-  <main class="kojo-card">
-    <h1 class="kojo-title">Could not connect</h1>
-
-    $(if error)
-      <div class="kojo-alert" role="alert">$(error)</div>
-    $(endif)
-
-    <p class="kojo-footer">
-      Check that your voucher is still valid, then try again from the
-      <a class="kojo-link" href="$(link-login-only)">login page</a>.
-      You can also buy a new voucher on
-      <a class="kojo-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">the portal</a>.
+<body>
+  <main>
+    <h1>Could not connect</h1>
+    <p>Check that your voucher is still valid, then try again from the portal.</p>
+    <p>
+      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Return to the portal</a>
     </p>
   </main>
 </body>

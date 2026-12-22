@@ -14,6 +14,9 @@ from app.vouchers.application.dto import VoucherBatchDTO, VoucherDTO
 from app.vouchers.domain.entities.voucher import (
     BillingCycle as VoucherBillingCycle,
 )
+from app.vouchers.domain.entities.voucher import (
+    PlanType as VoucherPlanType,
+)
 from app.vouchers.domain.entities.voucher import Voucher, VoucherStatus
 from app.vouchers.domain.entities.voucher_batch import VoucherBatch
 from app.vouchers.domain.exceptions import InvalidBatchRequest
@@ -72,9 +75,25 @@ class GenerateBatchHandler:
                 status=VoucherStatus.UNUSED,
                 billing_cycle=VoucherBillingCycle(plan.billing_cycle.value),
                 duration=plan.duration,
+                expiry_days=plan.expiry_days,
                 upload_speed_mbps=plan.upload_speed_mbps,
                 download_speed_mbps=plan.download_speed_mbps,
                 max_devices=plan.max_devices,
+                plan_type=VoucherPlanType(plan.plan_type.value),
+                after_trial_policy=plan.after_trial_policy.value,
+                idle_timeout_minutes=plan.idle_timeout_minutes,
+                data_limit_gb=plan.data_limit_gb,
+                burst_enabled=plan.burst_enabled,
+                burst_multiplier=plan.burst_multiplier,
+                burst_upload_mbps=plan.burst_upload_mbps,
+                burst_download_mbps=plan.burst_download_mbps,
+                burst_threshold_upload_mbps=plan.burst_threshold_upload_mbps,
+                burst_threshold_download_mbps=plan.burst_threshold_download_mbps,
+                burst_time_seconds=plan.burst_time_seconds,
+                fup_enabled=plan.fup_enabled,
+                fup_trigger_gb=plan.fup_trigger_gb,
+                fup_reduced_upload_mbps=plan.fup_reduced_upload_mbps,
+                fup_reduced_download_mbps=plan.fup_reduced_download_mbps,
                 batch_id=None,
             )
             for code in self._unique_codes(command.quantity)
@@ -92,14 +111,13 @@ class GenerateBatchHandler:
         )
 
     def _unique_codes(self, quantity: int) -> list[VoucherCode]:
-        # The last five characters are the RADIUS username and must be unique
-        # across every voucher, not merely within this batch.
+        # The full short code is unique; RADIUS credentials are separate.
         codes: dict[str, VoucherCode] = {}
         while len(codes) < quantity:
             code = VoucherCode.generate()
-            if code.hidden_username in codes:
+            if code.value in codes:
                 continue
-            if self._vouchers.hidden_username_exists(code.hidden_username):
+            if self._vouchers.hidden_username_exists(code.value):
                 continue
-            codes[code.hidden_username] = code
+            codes[code.value] = code
         return list(codes.values())

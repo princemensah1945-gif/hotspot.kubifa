@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240" role="img" aria-labelledby="title desc">
+  <title id="title">Cudy 8-Port Managed Switch</title>
+  <desc id="desc">Illustration of an eight-port managed network switch with status LEDs.</desc>
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#334155"/>
+      <stop offset="0.45" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#16233b" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="36" y="78" width="328" height="92" rx="14" fill="url(#metal)" stroke="#64748b" stroke-width="3"/>
+    <rect x="52" y="92" width="296" height="18" rx="4" fill="#0b1220"/>
+    <circle cx="72" cy="101" r="3.5" fill="#22d3a6"/>
+    <circle cx="88" cy="101" r="3.5" fill="#22d3a6"/>
+    <circle cx="104" cy="101" r="3.5" fill="#10b981"/>
+    <circle cx="120" cy="101" r="3.5" fill="#94a3b8"/>
+    <text x="288" y="105" fill="#94a3b8" font-family="monospace" font-size="11">MANAGED</text>
+    <g fill="#050a14" stroke="#94a3b8" stroke-width="1.5">
+      <rect x="56" y="124" width="28" height="26" rx="3"/>
+      <rect x="92" y="124" width="28" height="26" rx="3"/>
+      <rect x="128" y="124" width="28" height="26" rx="3"/>
+      <rect x="164" y="124" width="28" height="26" rx="3"/>
+      <rect x="208" y="124" width="28" height="26" rx="3"/>
+      <rect x="244" y="124" width="28" height="26" rx="3"/>
+      <rect x="280" y="124" width="28" height="26" rx="3"/>
+      <rect x="316" y="124" width="28" height="26" rx="3"/>
+    </g>
+    <g fill="#22d3a6">
+      <circle cx="63" cy="120" r="2.5"/>
+      <circle cx="99" cy="120" r="2.5"/>
+      <circle cx="135" cy="120" r="2.5"/>
+      <circle cx="171" cy="120" r="2.5"/>
+      <circle cx="215" cy="120" r="2.5"/>
+      <circle cx="251" cy="120" r="2.5"/>
+      <circle cx="287" cy="120" r="2.5"/>
+      <circle cx="323" cy="120" r="2.5"/>
+    </g>
+  </g>
+</svg>

@@ -74,6 +74,8 @@ class Device:
     discovered_lan_ips: list[str] = field(default_factory=list)
     discovered_hotspot_addresses: list[str] = field(default_factory=list)
     discovered_services: list[dict[str, Any]] = field(default_factory=list)
+    discovered_hotspot_subnets: list[dict[str, Any]] = field(default_factory=list)
+    latency_ms: int | None = None
     # Denormalised branch name; only needed to build `nas.shortname` and
     # `nas.description`, never trusted for authorisation.
     branch_name: str | None = None
@@ -94,6 +96,11 @@ class Device:
             self.discovered_hotspot_addresses or []
         )
         self.discovered_services = list(self.discovered_services or [])
+        self.discovered_hotspot_subnets = list(
+            self.discovered_hotspot_subnets or []
+        )
+        if self.latency_ms is not None and self.latency_ms < 0:
+            raise InvalidDevice("Latency cannot be negative.")
         self._validate()
 
     # ------------------------------------------------------------- validate --
@@ -194,6 +201,7 @@ class Device:
         lan_ips: list[str],
         hotspot_addresses: list[str],
         services: list[dict[str, Any]],
+        hotspot_subnets: list[dict[str, Any]] | None = None,
     ) -> None:
         """Replace the discovered snapshot.
 
@@ -204,6 +212,21 @@ class Device:
         self.discovered_lan_ips = _dedupe(lan_ips)
         self.discovered_hotspot_addresses = _dedupe(hotspot_addresses)
         self.discovered_services = list(services)
+        self.discovered_hotspot_subnets = _dedupe_subnets(hotspot_subnets or [])
+
+
+def _dedupe_subnets(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    cleaned: list[dict[str, Any]] = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        subnet = str(item.get("subnet") or "").strip()
+        if not subnet or subnet in seen:
+            continue
+        seen.add(subnet)
+        cleaned.append(dict(item))
+    return cleaned
 
 
 def _dedupe(values: list[str]) -> list[str]:

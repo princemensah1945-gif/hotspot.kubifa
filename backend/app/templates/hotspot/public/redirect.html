@@ -3,20 +3,42 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jojo&rsquo;s Community Network - Redirecting</title>
-  <!-- RouterOS already resolved the destination; the portal is only a fallback. -->
-  <meta http-equiv="refresh" content="0; url=$(link-redirect)" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session" />
+  <title>{{BRAND_NAME}} - Redirecting</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: #f4f6fb;
+      color: #101828;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main {
+      max-width: 440px;
+      padding: 24px;
+      background: #ffffff;
+      border: 1px solid #e4e7ec;
+      border-radius: 16px;
+      text-align: center;
+    }
+    h1 { margin: 0 0 12px; font-size: 24px; }
+    p { margin: 0; color: #475467; line-height: 1.5; }
+    a { color: #0f766e; font-weight: 700; }
+  </style>
 </head>
-<body class="kojo-hotspot">
-  <main class="kojo-card">
-    <h1 class="kojo-title">Taking you online…</h1>
-    <p class="kojo-subtitle">You will be redirected to $(link-redirect).</p>
-
-    <a class="kojo-button" href="$(link-redirect)">Continue</a>
-
-    <p class="kojo-footer">
-      Nothing happens? Manage your vouchers on
-      <a class="kojo-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">the portal</a>.
+<body>
+  <main>
+    <h1>Taking you online&hellip;</h1>
+    <p>
+      Continue to your
+      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}/session">session page</a>.
     </p>
   </main>
 </body>

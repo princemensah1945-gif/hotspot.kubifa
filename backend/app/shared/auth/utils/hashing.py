@@ -18,7 +18,7 @@ _PARALLELISM = 2
 _HASH_LEN = 32
 _SALT_LEN = 16
 
-_DUMMY_PASSWORD = "kojo-dummy-password-for-timing-equalisation"
+_DUMMY_PASSWORD = "hotspot.kubifa-dummy-password-for-timing-equalisation"
 
 
 @lru_cache(maxsize=1)

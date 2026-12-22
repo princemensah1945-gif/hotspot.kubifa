@@ -17,17 +17,20 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from app.shared.crypto import get_secret_box
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
     RadGroupCheckModel,
     RadGroupReplyModel,
     RadReplyModel,
     RadUserGroupModel,
+    VoucherModel,
 )
 from app.vouchers.domain.entities.voucher import Voucher
+from app.vouchers.domain.services.radius_limits import hotspot_profile_name
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 
 _MONTHS = (
@@ -59,12 +62,25 @@ class SqlRadiusProvisioner:
         self._session = session
 
     def provision(
-        self, *, voucher: Voucher, mac: MacAddress, expires_at: datetime
+        self,
+        *,
+        voucher: Voucher,
+        mac: MacAddress,
+        expires_at: datetime,
+        session_timeout_seconds: int | None = None,
     ) -> None:
-        # RADIUS authorizes the hidden username; `mac` is only the device the
-        # caller already bound to the voucher (kept in the signature so the
-        # port stays device-aware).
-        username = voucher.hidden_username
+        username, password = voucher.ensure_radius_credentials()
+        canonical_mac = str(mac)
+        if voucher.id is not None:
+            self._session.execute(
+                update(VoucherModel)
+                .where(VoucherModel.id == voucher.id)
+                .values(
+                    hidden_username=username,
+                    radius_username=username,
+                    radius_password_encrypted=get_secret_box().encrypt(password),
+                )
+            )
 
         # Idempotent: re-provisioning the same device replaces its attributes.
         self._session.execute(
@@ -77,13 +93,64 @@ class SqlRadiusProvisioner:
             delete(RadCheckModel).where(RadCheckModel.username == username)
         )
 
+        reply_rows: list[RadReplyModel] = [
+            RadReplyModel(
+                username=username,
+                attribute="Mikrotik-Rate-Limit",
+                op="=",
+                value=self._rate_limit(voucher),
+            ),
+            RadReplyModel(
+                username=username,
+                attribute="Session-Timeout",
+                op="=",
+                value=str(
+                    voucher.duration_seconds
+                    if session_timeout_seconds is None
+                    else max(0, int(session_timeout_seconds))
+                ),
+            ),
+            # Selects the RouterOS hotspot profile provisioned with
+            # shared-users=max_devices (per-MAC login policy).
+            RadReplyModel(
+                username=username,
+                attribute="Mikrotik-Group",
+                op="=",
+                value=hotspot_profile_name(voucher.max_devices),
+            ),
+        ]
+        if voucher.idle_timeout_seconds is not None:
+            reply_rows.append(
+                RadReplyModel(
+                    username=username,
+                    attribute="Idle-Timeout",
+                    op="=",
+                    value=str(voucher.idle_timeout_seconds),
+                )
+            )
+        for attribute, value in voucher.data_cap_radius_attributes:
+            reply_rows.append(
+                RadReplyModel(
+                    username=username,
+                    attribute=attribute,
+                    op="=",
+                    value=value,
+                )
+            )
+
         self._session.add_all(
             [
                 RadCheckModel(
                     username=username,
-                    attribute="Auth-Type",
+                    attribute="Cleartext-Password",
                     op=":=",
-                    value="Accept",
+                    value=password,
+                ),
+                RadCheckModel(
+                    username=username,
+                    attribute="Calling-Station-Id",
+                    op=":=",
+                    value=canonical_mac,
                 ),
                 RadCheckModel(
                     username=username,
@@ -91,18 +158,7 @@ class SqlRadiusProvisioner:
                     op=":=",
                     value=_radius_expiration(expires_at),
                 ),
-                RadReplyModel(
-                    username=username,
-                    attribute="Mikrotik-Rate-Limit",
-                    op="=",
-                    value=self._rate_limit(voucher),
-                ),
-                RadReplyModel(
-                    username=username,
-                    attribute="Session-Timeout",
-                    op="=",
-                    value=str(voucher.duration_seconds),
-                ),
+                *reply_rows,
                 RadUserGroupModel(
                     username=username,
                     groupname=voucher.radius_group,
@@ -118,6 +174,22 @@ class SqlRadiusProvisioner:
             op="=",
             value=self._rate_limit(voucher),
         )
+        if voucher.idle_timeout_seconds is not None:
+            self._upsert_group_attribute(
+                RadGroupReplyModel,
+                groupname=voucher.radius_group,
+                attribute="Idle-Timeout",
+                op="=",
+                value=str(voucher.idle_timeout_seconds),
+            )
+        for attribute, value in voucher.data_cap_radius_attributes:
+            self._upsert_group_attribute(
+                RadGroupReplyModel,
+                groupname=voucher.radius_group,
+                attribute=attribute,
+                op="=",
+                value=value,
+            )
         self._upsert_group_attribute(
             RadGroupCheckModel,
             groupname=voucher.radius_group,
@@ -125,13 +197,19 @@ class SqlRadiusProvisioner:
             op=":=",
             value=str(voucher.max_devices),
         )
-
+        self._upsert_group_attribute(
+            RadGroupReplyModel,
+            groupname=voucher.radius_group,
+            attribute="Mikrotik-Group",
+            op="=",
+            value=hotspot_profile_name(voucher.max_devices),
+        )
         self._session.flush()
 
     @staticmethod
     def _rate_limit(voucher: Voucher) -> str:
-        """MikroTik format is `<upload>/<download>` in Mbps."""
-        return f"{voucher.upload_speed_mbps}M/{voucher.download_speed_mbps}M"
+        """MikroTik format is `<upload>M/<download>M` plus optional burst/FUP."""
+        return voucher.rate_limit
 
     def _upsert_group_attribute(
         self,

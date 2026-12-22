@@ -24,6 +24,12 @@ export interface PublicPlan {
   upload_speed_mbps: number
   download_speed_mbps: number
   max_devices: number
+  plan_type: 'PAID' | 'FREE_TRIAL'
+  idle_timeout_minutes: number | null
+  data_limit_gb: number | null
+  fup_enabled: boolean
+  fup_trigger_gb: number | null
+  after_trial_policy?: 'CHARGE' | 'CUT_OFF' | 'RUN_DOWN'
 }
 
 export interface PublicPlanListResponse {
@@ -35,14 +41,34 @@ export interface PublicPlanListResponse {
 
 export interface PurchaseRequest {
   plan_id: number
-  mac_address: string
+  portal_token: string
   phone?: string
 }
 
 export interface PurchaseResponse {
   /** ExpressPay hosted checkout page; the browser is sent here. */
-  checkout_url: string
+  checkout_url: string | null
   reference: string
+  /** Present when a free-trial plan is claimed directly (no checkout). */
+  voucher_code?: string | null
+  expires_at?: string | null
+  handoff_token?: string | null
+  /** Signed return token used to poll paid status and auto-login. */
+  payment_token?: string | null
+}
+
+export interface TrialOtpRequest {
+  phone: string
+  plan_id: number
+  branch_id: number
+  portal_token: string
+}
+
+export interface TrialOtpVerifyRequest {
+  phone: string
+  plan_id: number
+  branch_id: number
+  code: string
 }
 
 export const publicPlanService = {
@@ -64,6 +90,24 @@ export const publicPlanService = {
   /** Start checkout: the plan is reserved and ExpressPay returns a hosted URL. */
   purchase(input: PurchaseRequest): Promise<PurchaseResponse> {
     return apiFetch<PurchaseResponse>('/public/purchase', {
+      method: 'POST',
+      body: input,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  requestTrialOtp(input: TrialOtpRequest): Promise<{ sent: boolean }> {
+    return apiFetch<{ sent: boolean }>('/public/trial/otp/request', {
+      method: 'POST',
+      body: input,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  verifyTrialOtp(input: TrialOtpVerifyRequest): Promise<{ verified: boolean }> {
+    return apiFetch<{ verified: boolean }>('/public/trial/otp/verify', {
       method: 'POST',
       body: input,
       authRetry: false,

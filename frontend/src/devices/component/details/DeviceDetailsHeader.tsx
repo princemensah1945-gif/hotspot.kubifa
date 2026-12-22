@@ -31,7 +31,6 @@ const STATUS_TONES: Record<string, StatusTone> = {
 }
 
 const VALUE = 'text-[14px] font-semibold text-[var(--main-dark)]'
-const MUTED = 'text-[11px] text-[var(--muted)]'
 
 function relativeTime(value: string | null): string {
   if (!value) return 'Never checked'
@@ -89,14 +88,14 @@ export function DeviceDetailsHeader({
             >
               {hotspots.length > 0 ? hotspots.join(', ') : '-'}
             </span>
-            <span className={MUTED}>Last check: {relativeTime(device.last_check)}</span>
+            <span className={VALUE}>Last check: {relativeTime(device.last_check)}</span>
             <span className={VALUE}>
               Users:{' '}
               <span className="font-mono font-bold">{users ?? '—'}</span> /{' '}
               {capacity ?? '—'}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className={MUTED}>RADIUS</span>
+              <span className={VALUE}>RADIUS</span>
               <RadiusStatusBadge status={radiusHealth} />
             </span>
           </div>

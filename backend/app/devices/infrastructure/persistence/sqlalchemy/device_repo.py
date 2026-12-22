@@ -52,6 +52,8 @@ class SqlAlchemyDeviceRepository:
             discovered_lan_ips=list(device.discovered_lan_ips),
             discovered_hotspot_addresses=list(device.discovered_hotspot_addresses),
             discovered_services=list(device.discovered_services),
+            discovered_hotspot_subnets=list(device.discovered_hotspot_subnets),
+            latency_ms=device.latency_ms,
         )
         self._session.add(model)
         try:
@@ -89,6 +91,10 @@ class SqlAlchemyDeviceRepository:
             device.discovered_hotspot_addresses
         )
         model.discovered_services = list(device.discovered_services)
+        model.discovered_hotspot_subnets = list(
+            device.discovered_hotspot_subnets
+        )
+        model.latency_ms = device.latency_ms
         try:
             self._session.flush()
         except IntegrityError as exc:
@@ -228,6 +234,8 @@ def _to_entity(
         nas_secret=model.nas_secret,
         status=model.status,
         radius_status=model.radius_status,
+        discovered_hotspot_subnets=list(model.discovered_hotspot_subnets or []),
+        latency_ms=model.latency_ms,
         last_check=model.last_check,
         discovered_lan_ips=list(model.discovered_lan_ips or []),
         discovered_hotspot_addresses=list(model.discovered_hotspot_addresses or []),

@@ -40,10 +40,50 @@ class PlanModel(Base):
     )
     billing_cycle: Mapped[str] = mapped_column(String(8), nullable=False)
     duration: Mapped[int] = mapped_column(Integer, nullable=False)
+    expiry_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
     upload_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
     download_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
     max_devices: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
+    )
+    plan_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PAID", server_default=text("'PAID'")
+    )
+    after_trial_policy: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="CUT_OFF", server_default=text("'CUT_OFF'")
+    )
+    trial_daily_cap: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=50, server_default=text("50")
+    )
+    trial_cooldown_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=24, server_default=text("24")
+    )
+    idle_timeout_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data_limit_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    burst_multiplier: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_upload_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_download_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    burst_threshold_upload_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    burst_threshold_download_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    burst_time_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fup_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    fup_trigger_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fup_reduced_upload_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    fup_reduced_download_mbps: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("1")

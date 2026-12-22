@@ -21,6 +21,10 @@ class TransactionRepository(Protocol):
 
     def get_by_ref(self, express_pay_ref: str) -> Transaction | None: ...
 
+    def get_by_ref_for_update(
+        self, express_pay_ref: str
+    ) -> Transaction | None: ...
+
     def list(
         self,
         *,
@@ -56,4 +60,8 @@ class TransactionRepository(Protocol):
         self, *, cutoff: datetime, limit: int
     ) -> list[Transaction]:
         """PENDING transactions created before ``cutoff`` (oldest first)."""
+        ...
+
+    def unfulfilled_success(self, *, limit: int) -> list[Transaction]:
+        """SUCCESS transactions whose voucher fulfillment is not DONE."""
         ...

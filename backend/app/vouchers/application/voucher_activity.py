@@ -20,12 +20,14 @@ from app.vouchers.domain.entities.voucher_transaction import (
     REASON_MAC_MISMATCH,
     REASON_NOT_FOUND,
     REASON_PROVISIONING_FAILED,
+    REASON_TRIAL_CLAIMED,
     REASON_VOID,
     VoucherTransaction,
 )
 from app.vouchers.domain.exceptions import (
     InvalidMacAddress,
     ProvisioningFailed,
+    TrialAlreadyClaimed,
     VoucherCodeInvalid,
     VoucherExpired,
     VoucherInUse,
@@ -59,6 +61,8 @@ def failure_reason(error: Exception) -> str:
         return REASON_INVALID_CODE
     if isinstance(error, ProvisioningFailed):
         return REASON_PROVISIONING_FAILED
+    if isinstance(error, TrialAlreadyClaimed):
+        return REASON_TRIAL_CLAIMED
     return REASON_ERROR
 
 
@@ -79,6 +83,7 @@ def record_attempt(
     now: datetime | None = None,
 ) -> VoucherTransaction | None:
     """Insert one attempt row; returns None when the write failed."""
+    code = str(code)
     if amount_minor is None:
         amount_minor = plan.price_minor if plan is not None else 0
     try:

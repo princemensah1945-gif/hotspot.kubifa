@@ -23,7 +23,7 @@ from app.vpn.domain.exceptions import VpnRouterConfigFailed
 logger = logging.getLogger(__name__)
 
 INTERFACE_NAME = "wg-cloud"
-MANAGED_COMMENT = "kojo-vpn"
+MANAGED_COMMENT = "hotspot.kubifa-vpn"
 
 
 class MikroTikVpnAdapter:

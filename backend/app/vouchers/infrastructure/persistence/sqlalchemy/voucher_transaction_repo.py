@@ -52,6 +52,20 @@ class SqlAlchemyVoucherTransactionRepository:
     def commit(self) -> None:
         self._session.commit()
 
+    def get_success_by_payment_ref(
+        self, payment_ref: str
+    ) -> VoucherTransaction | None:
+        row = self._session.execute(
+            select(VoucherTransactionModel)
+            .where(
+                VoucherTransactionModel.payment_ref == payment_ref,
+                VoucherTransactionModel.result == RESULT_SUCCESS,
+            )
+            .order_by(VoucherTransactionModel.id.asc())
+            .limit(1)
+        ).scalar_one_or_none()
+        return _to_entity(row) if row is not None else None
+
     def backfill_used(self) -> int:
         """Create SUCCESS rows for USED vouchers that predate this table.
 

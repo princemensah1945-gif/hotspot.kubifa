@@ -51,6 +51,7 @@ class PaymentVerification:
     status: Literal["paid", "pending", "failed"]
     amount_minor: int | None = None
     currency: str | None = None
+    reference: str | None = None
 
 
 class FinancePaymentGateway(Protocol):
@@ -58,7 +59,7 @@ class FinancePaymentGateway(Protocol):
         self, *, raw_body: bytes, headers: Mapping[str, str]
     ) -> WebhookPayment: ...
 
-    def verify_payment(self, reference: str) -> PaymentVerification: ...
+    def verify_payment(self, token: str) -> PaymentVerification: ...
 
 
 class ExpressPayFinanceGateway:
@@ -114,14 +115,30 @@ class ExpressPayFinanceGateway:
         amount = _as_int(data.get("amount_minor")) or _major_to_minor(
             data.get("amount")
         )
-        currency = data.get("currency") if isinstance(data.get("currency"), str) else None
+        currency_raw = data.get("currency")
+        currency = (
+            currency_raw.strip().upper()
+            if isinstance(currency_raw, str) and currency_raw.strip()
+            else None
+        )
+        reference_raw = (
+            data.get("order-id")
+            or data.get("order_id")
+            or data.get("reference")
+            or data.get("invoice_id")
+        )
+        reference = (
+            str(reference_raw).strip()
+            if reference_raw is not None and str(reference_raw).strip()
+            else None
+        )
 
         if result == 1:
-            return PaymentVerification("paid", amount, currency)
+            return PaymentVerification("paid", amount, currency, reference)
         if result == 2:
-            return PaymentVerification("failed", amount, currency)
+            return PaymentVerification("failed", amount, currency, reference)
         # 3 = system error, 4 = pending: both stay PENDING for the next run.
-        return PaymentVerification("pending", amount, currency)
+        return PaymentVerification("pending", amount, currency, reference)
 
     def _post_form(self, url: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         request = Request(

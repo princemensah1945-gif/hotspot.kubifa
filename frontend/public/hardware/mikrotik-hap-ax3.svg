@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240" role="img" aria-labelledby="title desc">
+  <title id="title">MikroTik hAP ax3 router</title>
+  <desc id="desc">Illustration of a MikroTik hAP ax3 wireless router with antennas and Ethernet ports.</desc>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#dbe4f0"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#16233b" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+  <rect width="400" height="240" fill="none"/>
+  <g filter="url(#shadow)">
+    <rect x="48" y="58" width="44" height="142" rx="18" fill="#cbd5e1" stroke="#64748b" stroke-width="3" transform="rotate(-12 70 129)"/>
+    <rect x="308" y="58" width="44" height="142" rx="18" fill="#cbd5e1" stroke="#64748b" stroke-width="3" transform="rotate(12 330 129)"/>
+    <rect x="142" y="42" width="32" height="152" rx="15" fill="#dbe4f0" stroke="#64748b" stroke-width="3" transform="rotate(-4 158 118)"/>
+    <rect x="228" y="42" width="32" height="152" rx="15" fill="#dbe4f0" stroke="#64748b" stroke-width="3" transform="rotate(4 244 118)"/>
+    <rect x="72" y="128" width="256" height="72" rx="16" fill="url(#body)" stroke="#64748b" stroke-width="3"/>
+    <rect x="86" y="142" width="228" height="30" rx="8" fill="url(#panel)"/>
+    <circle cx="106" cy="157" r="4" fill="#22d3a6"/>
+    <circle cx="124" cy="157" r="4" fill="#10b981"/>
+    <circle cx="142" cy="157" r="4" fill="#fbbf24"/>
+    <circle cx="160" cy="157" r="4" fill="#94a3b8"/>
+    <g fill="#0f172a" stroke="#94a3b8" stroke-width="1.5">
+      <rect x="100" y="180" width="24" height="12" rx="2"/>
+      <rect x="130" y="180" width="24" height="12" rx="2"/>
+      <rect x="160" y="180" width="24" height="12" rx="2"/>
+      <rect x="190" y="180" width="24" height="12" rx="2"/>
+      <rect x="220" y="180" width="24" height="12" rx="2"/>
+      <rect x="250" y="180" width="24" height="12" rx="2"/>
+    </g>
+    <rect x="286" y="178" width="18" height="16" rx="3" fill="#334155"/>
+  </g>
+</svg>

@@ -2,19 +2,20 @@
 
 The app depends on the `SmsGateway` shape, never on a provider. Configure
 `SMS_BASE_URL` + `SMS_API_KEY` to switch from the development logger to HTTP
-delivery. The HTTP adapter posts a small JSON document; adjust
-`_build_payload` to the exact provider contract when the account is created.
+delivery. The production adapter delegates to `SmsOnlineGhAdapter`, which owns
+the SMSEOnlineGH v5 wire contract (payload shape, `Authorization: key ...`
+header and `HSHK_OK` handshake), so OTP and voucher SMS use the same protocol
+as the alert/VPN notifications.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime
 from typing import Protocol
-from urllib.request import Request, urlopen
 
 from app.core.config import Settings, get_settings
+from app.sms.infrastructure.smsonlinegh_adapter import SmsOnlineGhAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +34,17 @@ class SmsGateway(Protocol):
         expires_at: datetime | None = None,
     ) -> None: ...
 
+    def send_otp(
+        self, *, phone: str, code: str, ttl_seconds: int = 300
+    ) -> None: ...
+
 
 def _message(*, code: str, plan_name: str, expires_at: datetime | None) -> str:
     validity = (
         f" Valid until {expires_at:%d %b %Y %H:%M} UTC." if expires_at else ""
     )
     return (
-        f"Kojo's Hotspot: your {plan_name} voucher is {code}.{validity} "
+        f"Your {plan_name} voucher is {code}.{validity} "
         "Connect to the WiFi and enter the code."
     )
 
@@ -68,12 +73,37 @@ class LoggingSmsGateway:
             _message(code=code, plan_name=plan_name, expires_at=expires_at),
         )
 
+    def send_otp(
+        self, *, phone: str, code: str, ttl_seconds: int = 300
+    ) -> None:
+        if self._settings.is_production:
+            raise SmsDeliveryError(
+                "SMS is not configured: refusing to log OTP codes in production."
+            )
+        logger.info(
+            "DEV OTP SMS to %s: your free-trial verification code is %s. "
+            "Valid for %s minutes.",
+            phone,
+            code,
+            max(1, ttl_seconds // 60),
+        )
+
 
 class HttpSmsGateway:
-    """Production adapter: POSTs the message to the configured provider."""
+    """Production adapter: delivers via the SMSEOnlineGH v5 REST API.
+
+    Delegates to `SmsOnlineGhAdapter` so the provider contract lives in one
+    place. A rejected delivery is surfaced as `SmsDeliveryError`.
+    """
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self._adapter = SmsOnlineGhAdapter.from_settings(settings)
+
+    def _deliver(self, *, phone: str, message: str) -> None:
+        result = self._adapter.send(recipient=phone, message=message)
+        if not result.ok:
+            raise SmsDeliveryError(result.detail or "SMS delivery failed.")
 
     def send_voucher_code(
         self,
@@ -83,34 +113,24 @@ class HttpSmsGateway:
         plan_name: str,
         expires_at: datetime | None = None,
     ) -> None:
-        payload = {
-            "recipient": phone,
-            "sender": self._settings.sms_sender_id,
-            "message": _message(
+        self._deliver(
+            phone=phone,
+            message=_message(
                 code=code, plan_name=plan_name, expires_at=expires_at
             ),
-        }
-        request = Request(
-            self._settings.sms_base_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._settings.sms_api_key}",
-            },
-            method="POST",
         )
-        try:
-            with urlopen(  # noqa: S310 - URL comes from trusted configuration
-                request, timeout=self._settings.sms_timeout_seconds
-            ) as response:
-                if response.status >= 400:
-                    raise SmsDeliveryError(
-                        f"SMS provider returned HTTP {response.status}."
-                    )
-        except SmsDeliveryError:
-            raise
-        except Exception as exc:
-            raise SmsDeliveryError("SMS provider is unreachable.") from exc
+
+    def send_otp(
+        self, *, phone: str, code: str, ttl_seconds: int = 300
+    ) -> None:
+        self._deliver(
+            phone=phone,
+            message=(
+                f"{self._settings.hotspot_brand_name}: your free-trial "
+                f"verification code is {code}. "
+                f"Valid for {max(1, ttl_seconds // 60)} minutes."
+            ),
+        )
 
 
 def build_sms_gateway(settings: Settings | None = None) -> SmsGateway:

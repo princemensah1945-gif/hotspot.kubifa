@@ -23,6 +23,11 @@ class TransactionDTO:
     paid_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
+    fulfillment_status: str = "PENDING"
+    voucher_id: int | None = None
+    fulfilled_at: datetime | None = None
+    fulfillment_attempts: int = 0
+    last_fulfillment_error: str | None = None
 
     @classmethod
     def from_entity(cls, transaction: Transaction) -> "TransactionDTO":
@@ -41,6 +46,11 @@ class TransactionDTO:
             paid_at=transaction.paid_at,
             created_at=transaction.created_at,
             updated_at=transaction.updated_at,
+            fulfillment_status=transaction.fulfillment_status.value,
+            voucher_id=transaction.voucher_id,
+            fulfilled_at=transaction.fulfilled_at,
+            fulfillment_attempts=transaction.fulfillment_attempts,
+            last_fulfillment_error=transaction.last_fulfillment_error,
         )
 
 

@@ -98,7 +98,7 @@ class MikroTikRadiusApplier:
             "secret": config.secret,
             "authentication-port": str(config.auth_port),
             "accounting-port": str(config.acct_port),
-            "comment": f"Kojo RADIUS: {config.name}",
+            "comment": f"hotspot.kubifa RADIUS: {config.name}",
         }
 
         existing = self._matching_entries(config)

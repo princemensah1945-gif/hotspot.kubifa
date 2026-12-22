@@ -173,8 +173,11 @@ class DashboardSummaryResponse(BaseModel):
     active_sessions: int
     new_users_today: int
     devices_online: str
+    warning_alerts: int
     critical_alerts: int
     capacity: str
+    free_trial_claims: int
+    free_trial_daily_cap: int
     banner_alert: str
     generated_at: str
 

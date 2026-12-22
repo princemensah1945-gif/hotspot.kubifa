@@ -28,6 +28,12 @@ export function App() {
         <Route path="/" element={<HomePage />} />
         {/* Branch portal: only that branch's plans, no admin Login. */}
         <Route path="/b/:branchId" element={<BranchPortalPage />} />
+        {/* ExpressPay return: signed payment context in the path because
+            ExpressPay appends its own ?order-id=&token= query string. */}
+        <Route
+          path="/b/:branchId/pay/:paymentRef/:paymentToken"
+          element={<BranchPortalPage />}
+        />
         {/* Where the router drops the customer after a successful login. */}
         <Route path="/b/:branchId/session" element={<SessionPage />} />
       </Route>

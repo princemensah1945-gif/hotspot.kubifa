@@ -9,8 +9,9 @@ id wins when a branch has several routers).
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,9 @@ from app.branches.domain.exceptions import (
 )
 from app.branches.infrastructure.persistence.sqlalchemy.models import BranchModel
 from app.devices.infrastructure.persistence.sqlalchemy.models import DeviceModel
+from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
+from app.shared.clock import utcnow
+from app.vouchers.infrastructure.persistence.sqlalchemy.models import TrialClaimModel
 
 # Device status -> branch status. UNREACHABLE is a real device state, so it is
 # surfaced as-is instead of being flattened to UNKNOWN.
@@ -42,8 +46,11 @@ class SqlAlchemyBranchRepository:
             name=branch.name,
             location=branch.location,
             timezone=branch.timezone,
+            subnet=branch.subnet,
             device_ip=branch.device_ip,
             max_clients=branch.max_clients,
+            upload_capacity_mbps=branch.upload_capacity_mbps,
+            download_capacity_mbps=branch.download_capacity_mbps,
             device_status=branch.device_status,
             is_active=branch.is_active,
         )
@@ -66,8 +73,11 @@ class SqlAlchemyBranchRepository:
         model.name = branch.name
         model.location = branch.location
         model.timezone = branch.timezone
+        model.subnet = branch.subnet
         model.device_ip = branch.device_ip
         model.max_clients = branch.max_clients
+        model.upload_capacity_mbps = branch.upload_capacity_mbps
+        model.download_capacity_mbps = branch.download_capacity_mbps
         model.device_status = branch.device_status
         model.is_active = branch.is_active
         try:
@@ -125,8 +135,10 @@ class SqlAlchemyBranchRepository:
             .all()
         )
         devices = self._devices_for(branch.id for branch in rows)
+        trials = self._trial_stats_for(branch.id for branch in rows)
         return [
-            _to_entity(branch, devices.get(branch.id)) for branch in rows
+            _to_entity(branch, devices.get(branch.id), trials.get(branch.id))
+            for branch in rows
         ], int(total)
 
     def summary(self) -> tuple[int, int]:
@@ -141,12 +153,16 @@ class SqlAlchemyBranchRepository:
 
     # ------------------------------------------------------------ helpers ---
     def _with_device(self, model: BranchModel) -> Branch:
-        return _to_entity(model, self._devices_for([model.id]).get(model.id))
+        return _to_entity(
+            model,
+            self._devices_for([model.id]).get(model.id),
+            self._trial_stats_for([model.id]).get(model.id),
+        )
 
     def _devices_for(
         self, branch_ids: Iterable[int]
-    ) -> dict[int, tuple[str, int | None, str]]:
-        """Return `branch_id -> (host_ip, capacity, status)` for the first device."""
+    ) -> dict[int, tuple[str, int | None, str, list[str]]]:
+        """Return `branch_id -> (host_ip, capacity, status, hotspot_subnets)`."""
         ids = {int(branch_id) for branch_id in branch_ids if branch_id is not None}
         if not ids:
             return {}
@@ -157,36 +173,112 @@ class SqlAlchemyBranchRepository:
                 DeviceModel.host_ip,
                 DeviceModel.capacity,
                 DeviceModel.status,
+                DeviceModel.discovered_hotspot_subnets,
             )
             .where(DeviceModel.branch_id.in_(ids))
             .order_by(DeviceModel.id.asc())
         ).all()
 
-        devices: dict[int, tuple[str, int | None, str]] = {}
-        for branch_id, host_ip, capacity, status in rows:
+        devices: dict[int, tuple[str, int | None, str, list[str]]] = {}
+        for branch_id, host_ip, capacity, status, subnets in rows:
             # Lowest device id wins; extras are ignored on purpose so a branch
             # always reports one stable router in the registry.
             devices.setdefault(
                 int(branch_id),
-                (str(host_ip), capacity, _DEVICE_STATUS_MAP.get(str(status), "UNKNOWN")),
+                (
+                    str(host_ip),
+                    capacity,
+                    _DEVICE_STATUS_MAP.get(str(status), "UNKNOWN"),
+                    _hotspot_subnet_strings(subnets),
+                ),
             )
         return devices
+
+    def _trial_stats_for(
+        self, branch_ids: Iterable[int]
+    ) -> dict[int, tuple[str, int | None, int | None]]:
+        """Return `branch_id -> (status, claims_24h, daily_cap)` for free trials."""
+        ids = {
+            int(branch_id) for branch_id in branch_ids if branch_id is not None
+        }
+        if not ids:
+            return {}
+
+        since = utcnow() - timedelta(days=1)
+        plan_rows = self._session.execute(
+            select(
+                PlanModel.branch_id,
+                func.coalesce(func.sum(PlanModel.trial_daily_cap), 0),
+                func.max(case((PlanModel.is_active.is_(True), 1), else_=0)),
+            )
+            .where(
+                PlanModel.branch_id.in_(ids),
+                PlanModel.plan_type == "FREE_TRIAL",
+            )
+            .group_by(PlanModel.branch_id)
+        ).all()
+        claim_rows = self._session.execute(
+            select(TrialClaimModel.branch_id, func.count())
+            .where(
+                TrialClaimModel.branch_id.in_(ids),
+                TrialClaimModel.claimed_at >= since,
+            )
+            .group_by(TrialClaimModel.branch_id)
+        ).all()
+        claims = {int(branch_id): int(count) for branch_id, count in claim_rows}
+        stats: dict[int, tuple[str, int | None, int | None]] = {}
+        for branch_id, cap, active in plan_rows:
+            bid = int(branch_id)
+            stats[bid] = (
+                "ACTIVE" if int(active or 0) else "INACTIVE",
+                claims.get(bid, 0),
+                int(cap or 0),
+            )
+        return stats
+
+
+def _hotspot_subnet_strings(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    subnets: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            subnet = str(item.get("subnet") or "").strip()
+        else:
+            subnet = str(item or "").strip()
+        if subnet and subnet not in subnets:
+            subnets.append(subnet)
+    return subnets
 
 
 def _to_entity(
     model: BranchModel,
-    device: tuple[str, int | None, str] | None = None,
+    device: tuple[str, int | None, str, list[str]] | None = None,
+    trial: tuple[str, int | None, int | None] | None = None,
 ) -> Branch:
-    device_ip, capacity, device_status = device or (None, None, "UNKNOWN")
+    device_ip, capacity, device_status, hotspot_subnets = device or (
+        None,
+        None,
+        "UNKNOWN",
+        [],
+    )
+    trial_status, trial_claims, trial_cap = trial or ("UNKNOWN", None, None)
     return Branch(
         id=model.id,
         name=model.name,
         location=model.location,
+        subnet=model.subnet,
+        hotspot_subnets=hotspot_subnets,
         timezone=model.timezone,
         device_ip=device_ip or model.device_ip,
         max_clients=capacity if capacity is not None else model.max_clients,
+        upload_capacity_mbps=model.upload_capacity_mbps,
+        download_capacity_mbps=model.download_capacity_mbps,
         device_status=device_status,
         is_active=model.is_active,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        free_trial_status=trial_status,
+        free_trial_claims=trial_claims,
+        free_trial_daily_cap=trial_cap,
     )

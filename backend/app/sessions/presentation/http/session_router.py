@@ -154,6 +154,16 @@ class LiveSessionResponse(BaseModel):
     voucher_code: str | None = None
     expires_at: datetime | None = None
     can_kick: bool
+    duration: int | None = None
+    billing_cycle: str | None = None
+    expiry_days: int | None = None
+    allowance_seconds: int | None = None
+    remaining_seconds: int | None = None
+    total_bytes_in: int = 0
+    total_bytes_out: int = 0
+    data_limit_gb: int | None = None
+    fup_enabled: bool = False
+    fup_throttled: bool = False
 
 
 class SessionSummaryResponse(BaseModel):
