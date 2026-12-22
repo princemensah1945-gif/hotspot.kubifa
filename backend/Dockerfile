@@ -55,7 +55,7 @@ COPY --chown=hotspotkubifa:hotspotkubifa app ./app
 COPY --chown=hotspotkubifa:hotspotkubifa alembic ./alembic
 
 USER hotspotkubifa
-EXPOSE 8000
+EXPOSE 8100
 
 # --------------------------------------------------------------------- dev ---
 FROM runtime AS development
@@ -64,7 +64,7 @@ ENV ENVIRONMENT=development
 
 # The source tree is bind-mounted over /app by docker-compose.yml; this CMD is
 # only the fallback when the image runs standalone.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100", \
      "--reload", "--proxy-headers"]
 
 # -------------------------------------------------------------------- prod ---
@@ -74,5 +74,5 @@ ENV ENVIRONMENT=production
 
 # uvicorn's multi-process mode (gunicorn+UvicornWorker is deprecated in
 # uvicorn >= 0.30; gunicorn is still installed if you prefer it).
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100", \
      "--workers", "2", "--proxy-headers", "--no-server-header"]

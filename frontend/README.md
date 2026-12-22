@@ -97,7 +97,7 @@ after its source (`PORTAL_BASE_URL` env var and the device's `branch_id`).
 ## Production image (self-hosted PaaS)
 
 There is **no Nginx** anywhere in this repo. The `production` Dockerfile target
-serves the static bundle with `serve -s` (SPA fallback) on port **3000**; the
+serves the static bundle with `serve -s` (SPA fallback) on port **3100**; the
 PaaS reverse proxy owns TLS and the domain.
 
 * Leave `FRONTEND_API_BASE_URL` **empty** so the browser calls the API on the

@@ -2,7 +2,7 @@
 # hotspot.kubifa frontend image (Vite + React + TypeScript + Tailwind CSS)
 #
 #   target=development -> Vite dev server with HMR on :5173
-#   target=production  -> static bundle served by `serve` on :3000
+#   target=production  -> static bundle served by `serve` on :3100
 #
 # There is no Nginx layer: on a self-hosted PaaS the platform's own reverse
 # proxy terminates TLS and routes the domain to the container port below.
@@ -45,7 +45,7 @@ ENV NODE_ENV=production
 RUN npm install --global serve@14.2.4 && npm cache clean --force
 WORKDIR /app
 COPY --from=build /app/dist ./dist
-EXPOSE 3000
+EXPOSE 3100
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/ > /dev/null || exit 1
-CMD ["serve", "-s", "dist", "-l", "3000"]
+  CMD wget -qO- http://127.0.0.1:3100/ > /dev/null || exit 1
+CMD ["serve", "-s", "dist", "-l", "3100"]
