@@ -62,6 +62,13 @@ class RouterTunnelConfig:
 
         Nothing depends on menu context: all four `add` calls are absolute too.
         """
+        # wg-easy v15 does not always generate a preshared key; omit the
+        # attribute entirely rather than emitting `preshared-key=""`.
+        psk = (
+            f'preshared-key="{self.preshared_key}" '
+            if self.preshared_key
+            else ""
+        )
         return "\n".join(
             [
                 f"# Dioresaconnect - WireGuard spoke for {self.router_name}",
@@ -84,7 +91,7 @@ class RouterTunnelConfig:
                 f"endpoint-port={self.hub_endpoint_port} "
                 f"allowed-address={self.subnet} "
                 f"persistent-keepalive={KEEPALIVE} "
-                f'preshared-key="{self.preshared_key}" '
+                f"{psk}"
                 f"comment={MANAGED_COMMENT}",
                 f"/ip/address/add address={self.address} interface={INTERFACE_NAME}",
                 f"/ip/firewall/filter/add chain=forward action=accept "
@@ -112,7 +119,11 @@ class RouterTunnelConfig:
                 "",
                 "[Peer]",
                 f"PublicKey = {self.hub_public_key}",
-                f"PresharedKey = {self.preshared_key}",
+                *(
+                    [f"PresharedKey = {self.preshared_key}"]
+                    if self.preshared_key
+                    else []
+                ),
                 f"Endpoint = {self.hub_endpoint_host}:{self.hub_endpoint_port}",
                 f"AllowedIPs = {self.subnet}",
                 "PersistentKeepalive = 25",

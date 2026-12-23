@@ -218,6 +218,8 @@ class Settings(BaseSettings):
     # The wg-easy container on the internal Docker network owns the server
     # keys and the address pool; this backend only calls its REST API.
     wg_hub_url: str = Field(default="http://wg-easy:51821")
+    #: wg-easy v15 authenticates the API with HTTP Basic auth (admin login).
+    wg_hub_username: str = Field(default="")
     wg_hub_password: str = Field(default="")
     #: Hub server public key - copied into every router's peer entry.
     wg_hub_public_key: str = Field(default="")

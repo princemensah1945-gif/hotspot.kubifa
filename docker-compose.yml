@@ -87,6 +87,7 @@ x-app-environment: &app-environment
   # The hub container owns keys and address allocation; this backend only
   # calls its REST API. Endpoint host/port is what the ROUTERS dial.
   WG_HUB_URL: ${WG_HUB_URL:-http://host.docker.internal:51821}
+  WG_HUB_USERNAME: ${WG_HUB_USERNAME:-admin}
   WG_HUB_PASSWORD: ${WG_HUB_PASSWORD:-}
   WG_HUB_PUBLIC_KEY: ${WG_HUB_PUBLIC_KEY:-}
   WG_HUB_ENDPOINT_HOST: ${WG_HUB_ENDPOINT_HOST:-}
@@ -211,6 +212,9 @@ services:
     image: freeradius/freeradius-server:3.2.10
     container_name: hotspot.kubifa-freeradius
     restart: unless-stopped
+    # Stock image logs to /var/log/freeradius/radius.log; -l stdout mirrors it
+    # to the container stdout so `docker compose logs freeradius` is useful.
+    command: ["freeradius", "-l", "stdout"]
     depends_on:
       mysql:
         condition: service_healthy
@@ -428,7 +432,9 @@ services:
   # hub is the gateway. No per-container route or capability is needed.
   # ---------------------------------------------------------------------------
   wg-easy:
-    image: ghcr.io/wg-easy/wg-easy:14
+    # v15 is the first release with WG_INTERFACE and with the /api/client API
+    # the backend adapter speaks.
+    image: ghcr.io/wg-easy/wg-easy:15
     container_name: hotspot.kubifa-wg-easy
     restart: unless-stopped
     profiles: ["vpn"]
@@ -436,15 +442,22 @@ services:
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
     environment:
-      # Address the routers dial (public IP / DNS of this server).
-      WG_HOST: ${WG_HOST:-localhost}
-      # wg-easy v14 refuses a plaintext PASSWORD: this is its bcrypt hash.
-      # The backend still authenticates with the plaintext WG_HUB_PASSWORD.
-      PASSWORD_HASH: ${WG_HUB_PASSWORD_HASH:-}
-      WG_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
-      # wg-easy wants a wildcard pattern, not a CIDR.
-      WG_DEFAULT_ADDRESS: ${WG_DEFAULT_ADDRESS:-10.200.0.x}
+      PORT: 51821
+      HOST: 0.0.0.0
+      INSECURE: "true"
+      WG_INTERFACE: wg0
+      # Unattended first-boot setup (ignored once the DB exists).
+      INIT_ENABLED: "true"
+      INIT_USERNAME: ${WG_HUB_USERNAME:-admin}
+      INIT_PASSWORD: ${WG_HUB_PASSWORD:?set WG_HUB_PASSWORD in .env}
+      INIT_HOST: ${WG_HOST:-localhost}
+      INIT_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
+      INIT_IPV4_CIDR: ${WG_VPN_SUBNET:-10.200.0.0/24}
+      INIT_IPV6_CIDR: ${WG_VPN_IPV6_SUBNET:-fd00:200::/64}
     volumes:
       - wg_easy_data:/etc/wireguard
     logging: *default-logging

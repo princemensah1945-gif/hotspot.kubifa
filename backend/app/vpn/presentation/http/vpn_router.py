@@ -88,6 +88,7 @@ def get_hub() -> Iterator[WireGuardHubAdapter]:
     settings = get_settings()
     adapter = WireGuardHubAdapter(
         base_url=settings.wg_hub_url,
+        username=settings.wg_hub_username,
         password=settings.wg_hub_password,
         timeout=settings.wg_hub_timeout_seconds,
     )
