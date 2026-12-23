@@ -42,10 +42,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+          # NOTE: never put inline `#` comments on a tag line below. The action
+          # does not strip them, so the comment text becomes part of the tag
+          # name (e.g. 1.0.4-Converts-tag-v1.0.0---Docker-tag-1.0.0).
           tags: |
-            type=semver,pattern={{version}} # Converts tag v1.0.0 -> Docker tag 1.0.0
-            type=semver,pattern={{major}}.{{minor}} # Converts v1.0.0 -> 1.0
-            type=sha,prefix=sha- # Adds a commit SHA tag for tracing
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push Docker image
