@@ -111,12 +111,11 @@ celery.conf.update(
             "task": "vouchers.expire_paid",
             "schedule": 30.0,
         },
-        # Router reconciliation: a voucher with a verified live session is
-        # IN_USE, an offline one with time left falls back to USED, and an
-        # exhausted/expired one is kicked and marked EXPIRED.
+        # Live reconciliation: sync IN_USE/USED with the router and disconnect
+        # any session whose remaining time is exhausted.
         "enforce-entitlements": {
             "task": "vouchers.enforce_entitlements",
-            "schedule": float(settings.entitlement_sweep_interval_seconds),
+            "schedule": 15.0,
         },
     },
 )

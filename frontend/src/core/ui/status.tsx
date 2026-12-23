@@ -1,10 +1,18 @@
 /** Reusable status pill for tables and cards. */
 
-export type StatusTone = 'active' | 'inactive' | 'unknown' | 'pending' | 'danger'
+export type StatusTone =
+  | 'active'
+  | 'inactive'
+  | 'unknown'
+  | 'pending'
+  | 'danger'
+  | 'inuse'
 
 const STATUS_TONES: Record<StatusTone, string> = {
   active:
     'bg-[color-mix(in_srgb,var(--accent)_14%,white)] text-[color-mix(in_srgb,var(--accent)_70%,black)]',
+  inuse:
+    'bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
   inactive: 'bg-[var(--bg-soft)] text-[var(--muted)]',
   unknown:
     'bg-[var(--bg-soft)] text-[var(--muted)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--muted)_25%,transparent)]',

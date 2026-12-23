@@ -8,6 +8,7 @@ import type { Voucher, VoucherStatus } from '@/vouchers/service/voucherService'
 function statusTone(status: VoucherStatus): StatusTone {
   switch (status) {
     case 'IN_USE':
+      return 'inuse'
     case 'UNUSED':
       return 'active'
     case 'LOCKED':
