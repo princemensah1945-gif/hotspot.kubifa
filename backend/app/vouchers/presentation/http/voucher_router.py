@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
@@ -269,3 +269,21 @@ def void_voucher(
 ) -> VoucherResponse:
     voucher = repository.void(voucher_id, voided_at=utcnow())
     return VoucherResponse.model_validate(VoucherDTO.from_entity(voucher))
+
+
+@router.post(
+    "/enforce",
+    dependencies=[Depends(get_current_admin)],
+    summary="Reconcile voucher state with the routers right now",
+)
+def enforce_entitlements_now() -> dict[str, Any]:
+    """Run the router reconciliation synchronously.
+
+    Same body as the `vouchers.enforce_entitlements` beat task: live sessions
+    flip their voucher to IN_USE, vanished sessions fall back to USED, and
+    exhausted/expired vouchers are kicked and marked EXPIRED. The task's Redis
+    lock makes a concurrent beat sweep a harmless no-op (`skipped`).
+    """
+    from app.vouchers.infrastructure.tasks import enforce_entitlements
+
+    return enforce_entitlements()

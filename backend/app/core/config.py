@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     fup_check_interval_seconds: int = Field(default=60)
     # Live `/ip/hotspot/active` re-check cadence (faster than DB totals).
     fup_live_check_interval_seconds: int = Field(default=10)
+    # Router-to-voucher entitlement sweep: flips USED <-> IN_USE and expires
+    # exhausted vouchers. Runs after the live session read, so keep it >= 15s.
+    entitlement_sweep_interval_seconds: int = Field(default=30)
     # Trigger slightly before the advertised GB threshold to absorb polling
     # lag and prevent a heavy download from overshooting the FUP cap.
     fup_safety_margin_ratio: float = Field(default=0.95)
