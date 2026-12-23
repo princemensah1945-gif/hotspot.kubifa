@@ -442,14 +442,14 @@ services:
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
-    sysctls:
-      - net.ipv4.ip_forward=1
-      - net.ipv4.conf.all.src_valid_mark=1
+    # No `sysctls:` with network_mode: host - Docker rejects them.
     environment:
       PORT: 51821
       HOST: 0.0.0.0
       INSECURE: "true"
       WG_INTERFACE: wg0
+      # IPv4-only tunnel: skip IPv6 address + ip6tables rules.
+      DISABLE_IPV6: "true"
       # Unattended first-boot setup (ignored once the DB exists).
       INIT_ENABLED: "true"
       INIT_USERNAME: ${WG_HUB_USERNAME:-admin}
@@ -460,6 +460,7 @@ services:
       INIT_IPV6_CIDR: ${WG_VPN_IPV6_SUBNET:-fd00:200::/64}
     volumes:
       - wg_easy_data:/etc/wireguard
+      - /lib/modules:/lib/modules:ro
     logging: *default-logging
 
   # ---------------------------------------------------------------------------

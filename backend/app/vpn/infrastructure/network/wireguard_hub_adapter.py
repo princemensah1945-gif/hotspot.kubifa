@@ -36,6 +36,42 @@ from app.vpn.domain.exceptions import VpnHubUnavailable
 
 logger = logging.getLogger(__name__)
 
+#: Fields of the v15 `ClientUpdateSchema` (POST /api/client/{id} replaces the
+#: whole client, so every one of them must be echoed back on update).
+_UPDATE_FIELDS: tuple[str, ...] = (
+    "name",
+    "enabled",
+    "expiresAt",
+    "ipv4Address",
+    "ipv6Address",
+    "preUp",
+    "postUp",
+    "preDown",
+    "postDown",
+    "allowedIps",
+    "serverAllowedIps",
+    "firewallIps",
+    "mtu",
+    "jC",
+    "jMin",
+    "jMax",
+    "i1",
+    "i2",
+    "i3",
+    "i4",
+    "i5",
+    "contentPaddingAddition",
+    "rekeyAfterTime",
+    "rekeyTimeout",
+    "rejectAfterTime",
+    "keepaliveTimeout",
+    "maxHandshakeAttempts",
+    "disableCookies",
+    "persistentKeepalive",
+    "serverEndpoint",
+    "dns",
+)
+
 
 class WireGuardHubAdapter:
     def __init__(
@@ -156,6 +192,10 @@ class WireGuardHubAdapter:
                 "The hub did not return a usable client (id/address/public key)."
             )
 
+        # v15 creates clients with `serverAllowedIps: []`, which leaves the
+        # hub's peer without any address -> handshake never completes.
+        self._seed_server_allowed_ips(client)
+
         if not client.private_key or not client.preshared_key:
             # The detail response hides both secrets; the .conf download is the
             # only place wg-easy exposes them.
@@ -172,6 +212,48 @@ class WireGuardHubAdapter:
                 "the router cannot be configured without it."
             )
         return client
+
+    def _seed_server_allowed_ips(self, client: HubClient) -> None:
+        """Give the hub's peer an AllowedIPs entry for the tunnel address.
+
+        wg-easy v15 creates clients with `serverAllowedIps: []`. That list is
+        the SERVER side of WireGuard crypto-routing: with it empty the hub has
+        no allowed address for the peer, so packets from 10.200.0.x are
+        dropped and the tunnel stays DISCONNECTED with "Last handshake: Never".
+        The web UI sets this in the client dialog; the create API does not, so
+        we POST the full update (v15 replaces the whole row) with the client's
+        own /32.
+        """
+        if not client.id or not client.address:
+            return
+        wanted = f"{client.address}/32"
+
+        response = self._request("GET", f"/api/client/{client.id}")
+        if response.status_code >= 400 or not response.content:
+            return
+        detail = response.json()
+        if not isinstance(detail, dict):
+            return
+        existing = detail.get("serverAllowedIps") or []
+        if isinstance(existing, list) and wanted in existing:
+            return
+
+        payload: dict[str, Any] = {
+            key: detail.get(key) for key in _UPDATE_FIELDS if key in detail
+        }
+        for key in ("preUp", "postUp", "preDown", "postDown"):
+            payload[key] = payload.get(key) or ""
+        payload.setdefault("name", client.name)
+        payload.setdefault("enabled", True)
+        payload.setdefault("persistentKeepalive", 0)
+        payload["serverAllowedIps"] = [wanted]
+
+        update = self._request("POST", f"/api/client/{client.id}", json=payload)
+        if update.status_code >= 400:
+            raise VpnHubUnavailable(
+                f"The hub refused to allow {wanted} on client {client.id}: "
+                f"{update.text[:200]}"
+            )
 
     def _fetch_client(self, client_id: str) -> HubClient:
         response = self._request("GET", f"/api/client/{client_id}")

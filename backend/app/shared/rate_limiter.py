@@ -121,6 +121,16 @@ def resolve_client_ip(
     if peer == "unknown" or not _is_trusted_proxy(peer, trusted_proxies):
         return peer
 
+    # Cloudflare always sets CF-Connecting-IP to the real visitor address, and
+    # it is the ONLY reliable source behind its proxy: the X-Forwarded-For the
+    # origin sees can contain a Cloudflare edge address instead of the client
+    # (which made the portal token's IP differ from the redeem request's IP and
+    # produced "Portal context does not match this client"). Prefer it whenever
+    # the peer itself is a trusted proxy (Cloudflare range / Traefik).
+    cf_ip = _valid_ip(_header_value(headers, "cf-connecting-ip"))
+    if cf_ip and not _is_trusted_proxy(cf_ip, trusted_proxies):
+        return cf_ip
+
     forwarded = _header_value(headers, "x-forwarded-for")
     if forwarded:
         chain = [
@@ -134,10 +144,6 @@ def resolve_client_ip(
                 return candidate
         if chain:
             return chain[0]
-
-    cf_ip = _valid_ip(_header_value(headers, "cf-connecting-ip"))
-    if cf_ip:
-        return cf_ip
 
     real_ip = _valid_ip(_header_value(headers, "x-real-ip"))
     if real_ip:
