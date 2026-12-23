@@ -103,6 +103,18 @@ class VoucherRepository(Protocol):
     ) -> int:
         ...
 
+    def find_resumable_trial_voucher(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int | None = None,
+        mac_address: str,
+        phone: str | None = None,
+        now: datetime | None = None,
+    ) -> Voucher | None:
+        """The still-active trial voucher behind an existing claim, if any."""
+        ...
+
     def phone_is_verified(
         self, *, phone: str, plan_id: int, branch_id: int, now: datetime
     ) -> bool:

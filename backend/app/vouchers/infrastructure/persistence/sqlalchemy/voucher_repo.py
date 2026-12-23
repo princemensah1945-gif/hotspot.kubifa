@@ -506,6 +506,59 @@ class SqlAlchemyVoucherRepository:
             ).scalar_one()
         )
 
+    def find_resumable_trial_voucher(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int | None = None,
+        mac_address: str,
+        phone: str | None = None,
+        now: datetime | None = None,
+    ) -> Voucher | None:
+        """The still-active trial voucher behind an existing claim, if any.
+
+        `trial_claim_exists` is True both for a genuine re-claim and for a
+        previous attempt whose response was lost (slow RADIUS provisioning,
+        network drop). In the second case the voucher is already bound to this
+        device and still valid - resume it instead of rejecting.
+        """
+        now = now or utcnow()
+        identity = [TrialClaimModel.mac_address == mac_address]
+        if phone:
+            identity.append(TrialClaimModel.phone == phone)
+        conditions: list[Any] = [
+            TrialClaimModel.plan_id == plan_id,
+            or_(*identity),
+            TrialClaimModel.voucher_id.is_not(None),
+        ]
+        if branch_id is not None:
+            conditions.append(TrialClaimModel.branch_id == branch_id)
+        claim = self._session.execute(
+            select(TrialClaimModel)
+            .where(*conditions)
+            .order_by(TrialClaimModel.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if claim is None or claim.voucher_id is None:
+            return None
+        model = self._session.get(VoucherModel, claim.voucher_id)
+        if model is None:
+            return None
+        if model.status not in (VoucherStatus.USED, VoucherStatus.LOCKED):
+            return None
+        if (model.mac_address or "") != mac_address:
+            return None
+        if model.deactivated_at is not None:
+            return None
+        deadline = (
+            claim.trial_expires_at
+            or model.trial_expires_at
+            or model.expires_at
+        )
+        if deadline is not None and deadline <= now:
+            return None
+        return _to_entity(model)
+
     # ------------------------------------------------------- handoff/OTP ----
     def create_handoff_token(
         self, *, voucher_id: int, expires_at: datetime
