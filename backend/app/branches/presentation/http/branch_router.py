@@ -44,9 +44,17 @@ from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.branches.infrastructure.persistence.sqlalchemy.branch_repo import (
     SqlAlchemyBranchRepository,
 )
+from app.core.config import get_settings
 from app.dashboard.domain.value_objects.dashboard_metrics import SessionMetrics
 from app.dashboard.presentation.http.dashboard_router import (
     get_live_session_metrics,
+)
+from app.devices.application.branch_queue import BranchQueueProvisioner
+from app.devices.infrastructure.network.mikrotik_adapter import (
+    MikroTikAdapterFactory,
+)
+from app.devices.infrastructure.persistence.sqlalchemy.device_repo import (
+    SqlAlchemyDeviceRepository,
 )
 from app.shared.persistence.dependencies import get_db
 
@@ -86,6 +94,28 @@ def get_get_branch_handler(
     repository: BranchRepository = Depends(get_branch_repository),
 ) -> GetBranchHandler:
     return GetBranchHandler(repository)
+
+
+def get_branch_queue_sync(
+    session: Session = Depends(get_db),
+) -> Callable[[int], bool]:
+    """Apply the branch's PCQ queue immediately after a branch edit."""
+    repository = SqlAlchemyBranchRepository(session)
+    provisioner = BranchQueueProvisioner(
+        devices=SqlAlchemyDeviceRepository(session),
+        adapter_factory=MikroTikAdapterFactory.from_settings(get_settings()),
+    )
+
+    def sync(branch_id: int) -> bool:
+        branch = repository.get(branch_id)
+        if branch is None:
+            return False
+        try:
+            return provisioner.ensure_for_branch(branch)
+        except Exception:  # noqa: BLE001 - saving the branch must still succeed
+            return False
+
+    return sync
 
 
 def get_branch_connected_devices(
@@ -259,12 +289,16 @@ def update_branch(
     branch_id: int,
     payload: UpdateBranchRequest,
     handler: UpdateBranchHandler = Depends(get_update_branch_handler),
+    sync_queue: Callable[[int], bool] = Depends(get_branch_queue_sync),
 ) -> BranchResponse:
     dto: BranchDTO = handler.handle(
         UpdateBranchCommand(
             branch_id=branch_id, **payload.model_dump(exclude_unset=True)
         )
     )
+    # Apply the new backhaul/subnet to the router now instead of waiting for
+    # the next periodic device-health task.
+    sync_queue(branch_id)
     return BranchResponse.model_validate(dto)
 
 

@@ -116,6 +116,10 @@ class MikroTikPort(Protocol):
         """Create a static DHCP lease/reservation."""
         ...
 
+    def remove_dhcp_lease(self, lease_id: str) -> None:
+        """Delete one DHCP lease/reservation by RouterOS `.id`."""
+        ...
+
     def list_arp(self) -> list[dict[str, Any]]:
         """`/ip/arp` - current ARP table entries."""
         ...
@@ -335,6 +339,9 @@ class MikroTikBinaryAdapter:
         if ".id" not in created and "ret" in created:
             created[".id"] = created.pop("ret")
         return created
+
+    def remove_dhcp_lease(self, lease_id: str) -> None:
+        self._command("/ip/dhcp-server/lease/remove", params={".id": lease_id})
 
     def list_arp(self) -> list[dict[str, Any]]:
         return self._read("ip", "arp")
@@ -715,6 +722,11 @@ class MikroTikRestAdapter:
     def add_dhcp_lease(self, params: dict[str, str]) -> dict[str, Any]:
         rows = self._request("PUT", "/ip/dhcp-server/lease", json=params)
         return rows[0] if rows else {}
+
+    def remove_dhcp_lease(self, lease_id: str) -> None:
+        self._request(
+            "POST", "/ip/dhcp-server/lease/remove", json={".id": lease_id}
+        )
 
     def list_arp(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/arp")

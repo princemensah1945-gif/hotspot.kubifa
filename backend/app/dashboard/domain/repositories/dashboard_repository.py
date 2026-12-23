@@ -63,7 +63,7 @@ class DashboardRepository(Protocol):
     def recent_transactions(self, *, limit: int) -> list[RecentTransactionRow]: ...
 
     def recent_voucher_sales(self, *, limit: int) -> list[RecentTransactionRow]:
-        """Successful MANUAL redemptions, newest first (Global Ledger source)."""
+        """Successful voucher activity not already shown by payments."""
         ...
 
     def branch_quick_view(

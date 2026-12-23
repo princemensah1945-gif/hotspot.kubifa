@@ -40,11 +40,11 @@ const SEVERITY_TEXT: Record<string, string> = {
 
 const BANNER_TONES = {
   success:
-    'border-[color-mix(in_srgb,var(--success)_25%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,white)] text-[color-mix(in_srgb,var(--success)_85%,black)]',
+    'border-[color-mix(in_srgb,var(--success)_16%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,white)] text-[color-mix(in_srgb,var(--success)_85%,black)]',
   warning:
-    'border-[color-mix(in_srgb,var(--pending)_16%,white)] bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
+    'border-[color-mix(in_srgb,var(--pending)_10%,transparent)] bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
   danger:
-    'border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,white)] text-[color-mix(in_srgb,var(--danger)_85%,black)]',
+    'border-[color-mix(in_srgb,var(--danger)_12%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,white)] text-[color-mix(in_srgb,var(--danger)_85%,black)]',
 } as const
 
 function money(value: number): string {

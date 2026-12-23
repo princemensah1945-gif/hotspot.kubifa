@@ -195,6 +195,15 @@ export interface InfrastructureDeviceInput {
   adopt_existing?: boolean
 }
 
+export interface InfrastructureDeviceUpdateInput {
+  name: string
+  parent_kind: ParentKind
+  parent_id: number
+  device_type: InfrastructureDeviceType
+  static_ip?: string | null
+  adopt_existing?: boolean
+}
+
 export interface InfrastructureDevice {
   id: number
   public_id: string
@@ -679,6 +688,22 @@ export const deviceService = {
     return apiFetch<InfrastructureDevice>('/devices/infrastructure', {
       method: 'POST',
       body: input,
+    })
+  },
+
+  updateInfrastructure(
+    deviceId: number,
+    input: InfrastructureDeviceUpdateInput,
+  ): Promise<InfrastructureDevice> {
+    return apiFetch<InfrastructureDevice>(`/devices/infrastructure/${deviceId}`, {
+      method: 'PUT',
+      body: input,
+    })
+  },
+
+  removeInfrastructure(deviceId: number): Promise<null> {
+    return apiFetch<null>(`/devices/infrastructure/${deviceId}`, {
+      method: 'DELETE',
     })
   },
 }

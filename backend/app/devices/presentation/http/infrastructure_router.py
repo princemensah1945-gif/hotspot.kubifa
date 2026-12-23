@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,12 @@ from app.core.config import get_settings
 from app.devices.application.commands.add_infrastructure_device import (
     AddInfrastructureDeviceCommand,
     AddInfrastructureDeviceHandler,
+)
+from app.devices.application.commands.update_infrastructure_device import (
+    DeleteInfrastructureDeviceCommand,
+    DeleteInfrastructureDeviceHandler,
+    UpdateInfrastructureDeviceCommand,
+    UpdateInfrastructureDeviceHandler,
 )
 from app.devices.application.queries.infrastructure_topology import (
     GetTopologyHandler,
@@ -125,6 +131,34 @@ def get_add_infrastructure_handler(
     )
 
 
+def get_update_infrastructure_handler(
+    device_repository: DeviceRepository = Depends(get_device_repository),
+    infrastructure_repository: InfrastructureDeviceRepository = Depends(
+        get_infrastructure_repository
+    ),
+    adapter_factory: MikroTikAdapterFactory = Depends(get_adapter_factory),
+) -> UpdateInfrastructureDeviceHandler:
+    return UpdateInfrastructureDeviceHandler(
+        device_repository=device_repository,
+        infrastructure_repository=infrastructure_repository,
+        adapter_factory=adapter_factory,
+    )
+
+
+def get_delete_infrastructure_handler(
+    device_repository: DeviceRepository = Depends(get_device_repository),
+    infrastructure_repository: InfrastructureDeviceRepository = Depends(
+        get_infrastructure_repository
+    ),
+    adapter_factory: MikroTikAdapterFactory = Depends(get_adapter_factory),
+) -> DeleteInfrastructureDeviceHandler:
+    return DeleteInfrastructureDeviceHandler(
+        device_repository=device_repository,
+        infrastructure_repository=infrastructure_repository,
+        adapter_factory=adapter_factory,
+    )
+
+
 # ---------------------------------------------------------------- schemas ---
 class TopologyNodeResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -198,6 +232,17 @@ class AddInfrastructureDeviceRequest(BaseModel):
     parent_kind: ParentKindName
     parent_id: int = Field(ge=1)
     device_type: DeviceTypeName
+    static_ip: str | None = Field(default=None, max_length=45)
+    adopt_existing: bool = False
+
+
+class UpdateInfrastructureDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    device_type: DeviceTypeName
+    parent_kind: ParentKindName
+    parent_id: int = Field(ge=1)
     static_ip: str | None = Field(default=None, max_length=45)
     adopt_existing: bool = False
 
@@ -284,3 +329,47 @@ def add_infrastructure_device(
         )
     )
     return InfrastructureDeviceResponse.model_validate(result)
+
+
+@router.put(
+    "/infrastructure/{device_id}",
+    response_model=InfrastructureDeviceResponse,
+    dependencies=[Depends(get_current_admin)],
+    summary="Edit downstream infrastructure hardware",
+)
+def update_infrastructure_device(
+    device_id: int,
+    payload: UpdateInfrastructureDeviceRequest,
+    handler: UpdateInfrastructureDeviceHandler = Depends(
+        get_update_infrastructure_handler
+    ),
+) -> InfrastructureDeviceResponse:
+    result = handler.handle(
+        UpdateInfrastructureDeviceCommand(
+            device_id=device_id,
+            name=payload.name,
+            device_type=payload.device_type,
+            parent_kind=payload.parent_kind,
+            parent_id=payload.parent_id,
+            static_ip=payload.static_ip,
+            adopt_existing=payload.adopt_existing,
+        )
+    )
+    return InfrastructureDeviceResponse.model_validate(result)
+
+
+@router.delete(
+    "/infrastructure/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    dependencies=[Depends(get_current_admin)],
+    summary="Delete downstream infrastructure hardware",
+)
+def delete_infrastructure_device(
+    device_id: int,
+    handler: DeleteInfrastructureDeviceHandler = Depends(
+        get_delete_infrastructure_handler
+    ),
+) -> Response:
+    handler.handle(DeleteInfrastructureDeviceCommand(device_id=device_id))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

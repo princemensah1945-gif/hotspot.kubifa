@@ -1,3 +1,4 @@
+import { Eye, Pencil, Trash2 } from 'lucide-react'
 import { useMemo } from 'react'
 
 import type { TopologyEdge, TopologyNode } from '@/devices/service/deviceService'
@@ -7,6 +8,7 @@ import {
   topologyStatusTone,
 } from '@/devices/component/topology/topologyStatus'
 import { StatusBadge } from '@/core/ui/status'
+import { ThreeDotMenu } from '@/core/ui/threedotmenu'
 
 const NODE_WIDTH = 196
 const NODE_HEIGHT = 148
@@ -123,6 +125,9 @@ export interface TopologyMapProps {
   edges: TopologyEdge[]
   selectedKey: string | null
   onSelect: (key: string) => void
+  onView?: (node: TopologyNode) => void
+  onEdit?: (node: TopologyNode) => void
+  onDelete?: (node: TopologyNode) => void
 }
 
 export function TopologyMap({
@@ -130,6 +135,9 @@ export function TopologyMap({
   edges,
   selectedKey,
   onSelect,
+  onView,
+  onEdit,
+  onDelete,
 }: TopologyMapProps) {
   const layout = useMemo(() => computeLayout(nodes), [nodes])
 
@@ -185,14 +193,14 @@ export function TopologyMap({
           if (!point) return null
           const preset = hardwareFor(node.device_type)
           const selected = selectedKey === node.key
+          const hasMenu =
+            node.kind === 'infrastructure' &&
+            Boolean(onView || onEdit || onDelete)
           return (
-            <button
+            <div
               key={node.key}
-              type="button"
-              onClick={() => onSelect(node.key)}
-              aria-pressed={selected}
-              className={`absolute flex flex-col overflow-hidden bg-[var(--bg-soft)] p-2.5 text-left shadow-sm transition hover:bg-[color-mix(in_srgb,var(--accent)_8%,var(--bg-soft))] ${
-                selected ? '' : ''
+              className={`absolute flex flex-col bg-[var(--bg-soft)] p-2.5 shadow-sm transition hover:bg-[color-mix(in_srgb,var(--accent)_8%,var(--bg-soft))] ${
+                selected ? 'ring-2 ring-[var(--accent)]' : ''
               }`}
               style={{
                 left: point.x,
@@ -200,30 +208,114 @@ export function TopologyMap({
                 width: NODE_WIDTH,
                 height: NODE_HEIGHT,
               }}
-              title={`${node.device_type_label} · ${node.name}`}
             >
-              <div className="flex items-start justify-between gap-1">
-                <span className="truncate text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--muted)]">
-                  {preset.kindLabel}
-                </span>
-                <StatusBadge
-                  label={topologyStatusLabel(node)}
-                  tone={topologyStatusTone(node)}
+              <button
+                type="button"
+                onClick={() => onSelect(node.key)}
+                aria-pressed={selected}
+                className="flex flex-col text-left"
+                title={`${node.device_type_label} · ${node.name}`}
+              >
+                <div className="flex items-start justify-between gap-1">
+                  <span className="min-w-0 flex-1 truncate text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--muted)]">
+                    {preset.kindLabel}
+                  </span>
+                  <StatusBadge
+                    label={topologyStatusLabel(node)}
+                    tone={topologyStatusTone(node)}
+                  />
+                </div>
+                <img
+                  src={preset.image}
+                  alt={preset.label}
+                  className="my-1 h-[58px] w-full object-contain"
+                  loading="lazy"
                 />
+              </button>
+
+              <div className="mt-auto flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSelect(node.key)}
+                  aria-pressed={selected}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <p className="m-0 truncate text-[12px] font-semibold text-[var(--main-dark)]">
+                    {node.name}
+                  </p>
+                  <p className="m-0 truncate font-mono text-[10px] text-[var(--muted)]">
+                    {node.ip ?? 'No IP'}
+                  </p>
+                </button>
+
+                {hasMenu ? (
+                  <div
+                    className="shrink-0"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <ThreeDotMenu
+                      fixed
+                      label={`Actions for ${node.name}`}
+                      panelClassName="w-36 p-2"
+                      triggerClassName="!h-6 !w-6 !rounded-md"
+                    >
+                      {(close) => (
+                        <div className="grid gap-1">
+                          {onView ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                close()
+                                onView(node)
+                              }}
+                              className="inline-flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[var(--main-dark)] transition hover:bg-[var(--bg-soft)]"
+                            >
+                              <Eye
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              View
+                            </button>
+                          ) : null}
+                          {onEdit ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                close()
+                                onEdit(node)
+                              }}
+                              className="inline-flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[var(--main-dark)] transition hover:bg-[var(--bg-soft)]"
+                            >
+                              <Pencil
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Edit
+                            </button>
+                          ) : null}
+                          {onDelete ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                close()
+                                onDelete(node)
+                              }}
+                              className="inline-flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[var(--danger)] transition hover:bg-[color-mix(in_srgb,var(--danger)_8%,white)]"
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Delete
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
+                    </ThreeDotMenu>
+                  </div>
+                ) : null}
               </div>
-              <img
-                src={preset.image}
-                alt={preset.label}
-                className="my-1 h-[58px] w-full object-contain"
-                loading="lazy"
-              />
-              <p className="m-0 truncate text-[12px] font-semibold text-[var(--main-dark)]">
-                {node.name}
-              </p>
-              <p className="m-0 truncate font-mono text-[10px] text-[var(--muted)]">
-                {node.ip ?? 'No IP'}
-              </p>
-            </button>
+            </div>
           )
         })}
       </div>

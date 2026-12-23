@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import case, distinct, func, select
+from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.alerts.infrastructure.persistence.sqlalchemy.models import AlertModel
@@ -206,11 +206,17 @@ class SqlAlchemyDashboardRepository:
         ]
 
     def recent_voucher_sales(self, *, limit: int) -> list[RecentTransactionRow]:
-        """Successful MANUAL redemptions, newest first.
+        """Successful voucher activity not already represented by a payment.
 
-        `id` is the audit row id; the caller merges both sources and keys rows
-        by source + id, so the two sequences may overlap safely.
+        MANUAL redemptions are always included. ONLINE rows are included only
+        when they are not the fulfillment of a successful ExpressPay
+        transaction (for example free-trial claims with `TRIAL-...` refs), so
+        paid online purchases are not duplicated as MOMO + VOUCHER rows.
         """
+        paid_refs = select(TransactionModel.express_pay_ref).where(
+            TransactionModel.status == _SUCCESS,
+            TransactionModel.express_pay_ref.is_not(None),
+        )
         statement = (
             select(
                 VoucherTransactionModel.id,
@@ -226,7 +232,11 @@ class SqlAlchemyDashboardRepository:
             )
             .where(
                 VoucherTransactionModel.result == _SUCCESS,
-                VoucherTransactionModel.channel == "MANUAL",
+                or_(
+                    VoucherTransactionModel.channel == "MANUAL",
+                    VoucherTransactionModel.payment_ref.is_(None),
+                    ~VoucherTransactionModel.payment_ref.in_(paid_refs),
+                ),
             )
             .order_by(
                 VoucherTransactionModel.occurred_at.desc(),

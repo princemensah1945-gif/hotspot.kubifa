@@ -11,55 +11,75 @@
   <title>{{BRAND_NAME}}</title>
   <!-- Static interception page: never insert RouterOS variables into HTML. -->
   <style>
-    * { box-sizing: border-box; }
-    html { background: #ffffff; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #fff;
+      -webkit-font-smoothing: antialiased;
+    }
     body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      padding: 1.25rem;
-      background: #ffffff;
-      color: #101f1a;
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-    .jcn-splash {
-      width: min(92vw, 26rem);
-      padding: 2rem 1.5rem 1.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+      color: #0f172a;
       text-align: center;
-      background: #ffffff;
-      border: 1px solid #dbe4e0;
-      border-radius: 1.25rem;
     }
-    .jcn-brand {
-      margin: 0;
-      font-size: 1.35rem;
-      font-weight: 700;
-      line-height: 1.25;
-      letter-spacing: -0.01em;
+    .box {
+      width: 100%;
+      max-width: 360px;
+      padding: 0 28px;
     }
-    .jcn-hint {
+    .sub {
+      font-size: 13px;
+      color: #181818;
+      margin: 0 0 20px;
+      font-weight: 500;
+      letter-spacing: .005em;
+    }
+    .s {
+      width: 34px;
+      height: 34px;
+      margin: 0 auto 18px;
+      border: 3px solid #e2e8f0;
+      border-top-color: #10b981;
+      border-radius: 50%;
+      animation: r .8s linear infinite;
+    }
+    @keyframes r {
+      to { transform: rotate(360deg); }
+    }
+    p {
       margin: 0;
-      font-size: 0.74rem;
+      color: #475569;
+      font-size: 15px;
       font-weight: 600;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: #6b7c76;
+      letter-spacing: -.005em;
     }
-    .jcn-link {
-      display: inline-block;
-      margin-top: 0.9rem;
-      color: #0f766e;
-      font-size: 0.85rem;
-      font-weight: 700;
+    .hint {
+      margin-top: 14px;
+      color: #94a3b8;
+      font-size: 12px;
+      font-weight: 400;
+    }
+    a {
+      color: #10b981;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    a:hover {
+      text-decoration: underline;
     }
   </style>
 </head>
 <body>
-  <main class="jcn-splash" role="status" aria-live="polite">
-    <h1 class="jcn-brand">{{BRAND_NAME}}</h1>
-    <p class="jcn-hint">Taking you to the portal&hellip;</p>
-    <a class="jcn-link" href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Continue to the portal</a>
-  </main>
+  <div class="box" role="status" aria-live="polite">
+    <p class="sub">Fast &middot; Reliable &middot; Everywhere</p>
+    <div class="s" aria-hidden="true"></div>
+    <p>Taking you to the portal&hellip;</p>
+    <p class="hint">
+      If you are not redirected, <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">continue to the portal</a>.
+    </p>
+  </div>
 </body>
 </html>

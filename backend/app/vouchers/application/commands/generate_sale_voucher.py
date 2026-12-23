@@ -1,17 +1,20 @@
-"""Mint a voucher on demand for an online sale.
+"""Mint a voucher on demand for an online sale or a free-trial claim.
 
 A plan does not need a pre-generated batch to be sold: when a customer hits
-"Pay" and the plan has no UNUSED stock, this handler mints exactly one voucher
-into a small batch ("Online sale - 09 Dec 2026"). That keeps three promises:
+"Pay" (or claims a verified free trial) and the plan has no UNUSED stock, this
+handler mints exactly one voucher into a small batch ("Online sale - 09 Dec
+2026" for paid plans, "Free trial - 09 Dec 2026" for FREE_TRIAL plans). That
+keeps three promises:
 
-  * the checkout is never blocked by `vouchers_sold_out`;
+  * checkout / claim is never blocked by `vouchers_sold_out`;
   * the voucher appears on the admin Voucher Registry immediately (the batch
     name says where it came from);
   * the payment webhook always has a voucher to claim, even when the stock ran
     dry between checkout and payment.
 
 The paid window is NOT consumed here - the voucher stays UNUSED until a
-payment succeeds, so abandoned checkouts simply leave normal stock behind.
+payment succeeds (or a free-trial claim activates it), so abandoned checkouts
+simply leave normal stock behind.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from datetime import datetime
 
 import redis
 
+from app.plans.domain.entities.plan import PlanType
 from app.plans.domain.repositories.plan_repository import PlanRepository
 from app.shared.clock import utcnow
 from app.shared.redis import get_redis
@@ -34,6 +38,10 @@ from app.vouchers.domain.repositories.voucher_repository import VoucherRepositor
 # One plan can have only one mint in flight; 15s is far longer than a mint.
 _LOCK_KEY = "voucher:mint:{plan_id}"
 _LOCK_TTL_SECONDS = 15
+
+# Batch-name prefixes so the admin registry shows where a voucher came from.
+_ONLINE_SALE_LABEL = "Online sale"
+_FREE_TRIAL_LABEL = "Free trial"
 
 
 class GenerateSaleVoucherHandler:
@@ -54,16 +62,10 @@ class GenerateSaleVoucherHandler:
             plans=plans, vouchers=vouchers, max_quantity=1
         )
 
-    def ensure_stock(self, plan_id: int) -> bool:
-        """Mint one paid voucher when `plan_id` has none."""
-        plan = self._plans.get(plan_id)
-        if plan is not None and plan.plan_type.value == "FREE_TRIAL":
-            from app.vouchers.domain.exceptions import VouchersSoldOut
-
-            raise VouchersSoldOut(
-                "Free-trial stock is not minted automatically; pre-create a "
-                "capped trial batch from the admin registry."
-            )
+    def ensure_stock(
+        self, plan_id: int, *, batch_label: str | None = None
+    ) -> bool:
+        """Mint one voucher when `plan_id` has no UNUSED stock."""
         if self._vouchers.count_available(plan_id) > 0:
             return False
 
@@ -73,24 +75,34 @@ class GenerateSaleVoucherHandler:
             # Re-check under the lock: the previous holder may have just minted.
             if self._vouchers.count_available(plan_id) > 0:
                 return False
-            self.mint_one(plan_id)
+            self.mint_one(plan_id, batch_label=batch_label)
             return True
 
-    def mint_one(self, plan_id: int) -> None:
+    def mint_one(
+        self, plan_id: int, *, batch_label: str | None = None
+    ) -> None:
         """Mint a single voucher without consulting the stock counter.
 
         The post-payment fallback uses this: a customer has already paid, so a
         stale `count_available` reading must never be allowed to skip the mint.
         """
+        label = batch_label or self._batch_label(plan_id)
         with self._lock(plan_id):
             self._batches.handle(
                 GenerateBatchCommand(
                     plan_id=plan_id,
                     quantity=1,
-                    batch_name=f"Online sale - {self._clock():%d %b %Y %H:%M}",
+                    batch_name=f"{label} - {self._clock():%d %b %Y %H:%M}",
                     created_by="online-checkout",
                 )
             )
+
+    def _batch_label(self, plan_id: int) -> str:
+        """"Free trial" for FREE_TRIAL plans, "Online sale" for paid plans."""
+        plan = self._plans.get(plan_id)
+        if plan is not None and plan.plan_type is PlanType.FREE_TRIAL:
+            return _FREE_TRIAL_LABEL
+        return _ONLINE_SALE_LABEL
 
     @contextmanager
     def _lock(self, plan_id: int) -> Iterator[bool]:

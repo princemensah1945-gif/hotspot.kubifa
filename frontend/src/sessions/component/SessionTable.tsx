@@ -226,7 +226,11 @@ export function SessionTable({
       key: 'fup',
       header: 'Data Cap / FUP',
       render: (session) => {
-        if (session.state === 'CONNECTED') {
+        const noLoginWithoutVoucher =
+          session.state === 'CONNECTED' &&
+          session.voucher_code === null &&
+          session.plan_id === null
+        if (noLoginWithoutVoucher) {
           return (
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className={styles.table.cellMuted}>-</span>

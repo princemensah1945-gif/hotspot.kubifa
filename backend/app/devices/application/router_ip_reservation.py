@@ -112,6 +112,43 @@ def reserve_router_static_ip(
             pass
 
 
+def release_router_static_ip(
+    router: Device,
+    adapter_factory: "AdapterFactory",
+    *,
+    address: str,
+) -> bool:
+    """Delete our own DHCP reservation for an infrastructure address."""
+    adapter = adapter_factory(router)
+    comments = {
+        f"hotspot.kubifa-infra:{address}",
+        f"kojo-infra:{address}",
+    }
+    try:
+        adapter.open()
+        for row in adapter.list_dhcp_leases():
+            if not isinstance(row, dict):
+                continue
+            if normalise_router_ip(row.get("address")) != address:
+                continue
+            comment = str(row.get("comment") or "").strip()
+            if comment not in comments:
+                continue
+            lease_id = str(row.get(".id") or row.get("id") or "").strip()
+            if not lease_id:
+                continue
+            adapter.remove_dhcp_lease(lease_id)
+            return True
+    except Exception:  # noqa: BLE001 - reservation cleanup is best-effort
+        return False
+    finally:
+        try:
+            adapter.close()
+        except Exception:  # noqa: BLE001 - closing must never mask a result
+            pass
+    return False
+
+
 def _select_dhcp_server(
     servers: list[dict[str, Any]], interface: str | None
 ) -> dict[str, Any] | None:

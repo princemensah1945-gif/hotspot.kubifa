@@ -5,9 +5,15 @@ import type { Branch } from '@/branches/service/branchService'
 import { styles } from '@/core/global_theme/styles'
 import { StatusBadge } from '@/core/ui/status'
 import { useTopology } from '@/devices/hook/useTopology'
-import type { TopologyNode } from '@/devices/service/deviceService'
+import {
+  deviceErrorMessage,
+  deviceService,
+  type TopologyNode,
+} from '@/devices/service/deviceService'
+import { DeviceConfirmModel } from '@/devices/component/DeviceConfirmModel'
 import { hardwareFor } from '@/devices/component/topology/hardware'
 import { InfrastructureDeviceFormModal } from '@/devices/component/topology/InfrastructureDeviceFormModal'
+import { InfrastructureNodeViewModal } from '@/devices/component/topology/InfrastructureNodeViewModal'
 import { TopologyMap } from '@/devices/component/topology/TopologyMap'
 import {
   formatLastCheck,
@@ -29,6 +35,32 @@ export function DeviceTopologySection({ branches }: DeviceTopologySectionProps) 
   const [branchFilter, setBranchFilter] = useState<string>('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [editingNode, setEditingNode] = useState<TopologyNode | null>(null)
+  const [viewingNode, setViewingNode] = useState<TopologyNode | null>(null)
+  const [deletingNode, setDeletingNode] = useState<TopologyNode | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  function handleViewNode(node: TopologyNode) {
+    setSelectedKey(node.key)
+    setViewingNode(node)
+  }
+
+  async function handleDeleteNode() {
+    if (!deletingNode) return
+    setIsDeleting(true)
+    setDeleteError(null)
+    try {
+      await deviceService.removeInfrastructure(deletingNode.id)
+      if (selectedKey === deletingNode.key) setSelectedKey(null)
+      setDeletingNode(null)
+      refresh()
+    } catch (caught: unknown) {
+      setDeleteError(deviceErrorMessage(caught))
+    } finally {
+      setIsDeleting(false)
+    }
+  }
 
   const visibleNodes = useMemo(() => {
     const branchId = Number(branchFilter)
@@ -92,7 +124,10 @@ export function DeviceTopologySection({ branches }: DeviceTopologySectionProps) 
           </select>
           <button
             type="button"
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setEditingNode(null)
+              setIsModalOpen(true)
+            }}
             className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-[color-mix(in_srgb,var(--accent)_75%,transparent)]"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -131,11 +166,17 @@ export function DeviceTopologySection({ branches }: DeviceTopologySectionProps) 
               edges={visibleEdges}
               selectedKey={selectedKey}
               onSelect={setSelectedKey}
+              onView={handleViewNode}
+              onEdit={(node) => setEditingNode(node)}
+              onDelete={(node) => {
+                setDeleteError(null)
+                setDeletingNode(node)
+              }}
             />
           )}
         </div>
 
-        <aside className="flex flex-col gap-4 p-4">
+        <aside id="topology-node-detail" className="flex flex-col gap-4 p-4">
           {selectedNode ? (
             <NodeDetail node={selectedNode} />
           ) : (
@@ -200,12 +241,42 @@ export function DeviceTopologySection({ branches }: DeviceTopologySectionProps) 
       </div>
 
       <InfrastructureDeviceFormModal
-        open={isModalOpen}
+        key={editingNode ? `edit-${editingNode.key}` : 'add'}
+        open={isModalOpen || editingNode !== null}
         branches={branches}
         nodes={nodes}
         defaultBranchId={selectedBranchId}
-        onClose={() => setIsModalOpen(false)}
+        editingNode={editingNode}
+        onClose={() => {
+          setIsModalOpen(false)
+          setEditingNode(null)
+        }}
         onCreated={refresh}
+      />
+
+      <InfrastructureNodeViewModal
+        node={viewingNode}
+        onClose={() => setViewingNode(null)}
+        onEdit={(node) => setEditingNode(node)}
+      />
+
+      <DeviceConfirmModel
+        open={deletingNode !== null}
+        title="Delete infrastructure device?"
+        description={
+          deletingNode
+            ? `"${deletingNode.name}" and its static-IP reservation will be removed. This cannot be undone.`
+            : undefined
+        }
+        confirmLabel="Delete device"
+        isBusy={isDeleting}
+        error={deleteError}
+        onClose={() => {
+          if (isDeleting) return
+          setDeletingNode(null)
+          setDeleteError(null)
+        }}
+        onConfirm={() => void handleDeleteNode()}
       />
     </section>
   )

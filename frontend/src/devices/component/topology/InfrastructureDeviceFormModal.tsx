@@ -43,6 +43,19 @@ function emptyValues(defaultBranchId?: number): FormValues {
   }
 }
 
+function valuesFromNode(node: TopologyNode): FormValues {
+  return {
+    name: node.name,
+    branch_id: String(node.branch_id),
+    parent_key: node.parent_key ?? '',
+    device_type: node.device_type,
+    static_ip: node.ip ?? '',
+    // Preserve an existing card's IP even when it sits outside the currently
+    // available pool list (for example an adopted or manually corrected IP).
+    adopt_existing: node.kind === 'infrastructure' && node.ip !== null,
+  }
+}
+
 function rootRouterIdFor(
   parent: TopologyNode | undefined,
   nodes: TopologyNode[],
@@ -73,6 +86,7 @@ export interface InfrastructureDeviceFormModalProps {
   branches: Branch[]
   nodes: TopologyNode[]
   defaultBranchId?: number
+  editingNode?: TopologyNode | null
   onClose: () => void
   onCreated: () => void
 }
@@ -82,10 +96,14 @@ export function InfrastructureDeviceFormModal({
   branches,
   nodes,
   defaultBranchId,
+  editingNode = null,
   onClose,
   onCreated,
 }: InfrastructureDeviceFormModalProps) {
-  const [values, setValues] = useState<FormValues>(() => emptyValues(defaultBranchId))
+  const isEditing = editingNode !== null
+  const [values, setValues] = useState<FormValues>(() =>
+    editingNode ? valuesFromNode(editingNode) : emptyValues(defaultBranchId),
+  )
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [pool, setPool] = useState<ReservedIpPool | null>(null)
   const [poolLoading, setPoolLoading] = useState(false)
@@ -100,12 +118,15 @@ export function InfrastructureDeviceFormModal({
     const branchId = Number(values.branch_id)
     if (!branchId) return []
     return nodes
-      .filter((node) => node.branch_id === branchId)
+      .filter(
+        (node) =>
+          node.branch_id === branchId && node.key !== editingNode?.key,
+      )
       .sort((left, right) => {
         if (left.kind !== right.kind) return left.kind === 'router' ? -1 : 1
         return left.id - right.id
       })
-  }, [nodes, values.branch_id])
+  }, [nodes, values.branch_id, editingNode?.key])
 
   const selectedParent = branchNodes.find((node) => node.key === values.parent_key)
   const selectedRouterId = useMemo(
@@ -115,13 +136,15 @@ export function InfrastructureDeviceFormModal({
 
   useEffect(() => {
     if (!open) return
-    setValues(emptyValues(defaultBranchId))
+    setValues(
+      editingNode ? valuesFromNode(editingNode) : emptyValues(defaultBranchId),
+    )
     setFieldErrors({})
     setPool(null)
     setPoolError(null)
     setSaveError(null)
     setIsSaving(false)
-  }, [open, defaultBranchId])
+  }, [open, defaultBranchId, editingNode])
 
   useEffect(() => {
     if (!open) return
@@ -244,16 +267,25 @@ export function InfrastructureDeviceFormModal({
     setIsSaving(true)
     setSaveError(null)
     try {
-      await deviceService.createInfrastructure({
+      const payload = {
         name: values.name.trim(),
-        branch_id: Number(values.branch_id),
         parent_kind:
-          selectedParent.kind === 'router' ? 'router' : 'infrastructure',
+          selectedParent.kind === 'router'
+            ? ('router' as const)
+            : ('infrastructure' as const),
         parent_id: selectedParent.id,
         device_type: values.device_type,
         static_ip: requiresIp ? values.static_ip.trim() : null,
         adopt_existing: adoptExisting,
-      })
+      }
+      if (editingNode) {
+        await deviceService.updateInfrastructure(editingNode.id, payload)
+      } else {
+        await deviceService.createInfrastructure({
+          ...payload,
+          branch_id: Number(values.branch_id),
+        })
+      }
       onCreated()
       onClose()
     } catch (caught: unknown) {
@@ -276,8 +308,12 @@ export function InfrastructureDeviceFormModal({
   return (
     <ModelBase
       open={open}
-      title="Add Infrastructure Device"
-      description="Register hardware chained under the branch's MikroTik router."
+      title={isEditing ? 'Edit Infrastructure Device' : 'Add Infrastructure Device'}
+      description={
+        isEditing
+          ? 'Correct the hardware details or static IP and save the changes.'
+          : "Register hardware chained under the branch's MikroTik router."
+      }
       titleId="infrastructure-device-form-title"
       onClose={onClose}
       isBusy={isSaving}
@@ -317,7 +353,7 @@ export function InfrastructureDeviceFormModal({
             id="infra-branch"
             className={FIELD_CLASS}
             value={values.branch_id}
-            disabled={isSaving}
+            disabled={isSaving || isEditing}
             aria-invalid={Boolean(fieldErrors.branch_id)}
             aria-describedby={fieldErrors.branch_id ? 'infra-branch-error' : undefined}
             onChange={(event) => {
@@ -558,7 +594,13 @@ export function InfrastructureDeviceFormModal({
             }
             className={styles.button.primarySmall}
           >
-            {isSaving ? 'Adding…' : 'Add device'}
+            {isSaving
+              ? isEditing
+                ? 'Saving…'
+                : 'Adding…'
+              : isEditing
+                ? 'Save changes'
+                : 'Add device'}
           </button>
         </div>
       </form>

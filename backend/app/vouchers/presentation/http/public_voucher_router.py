@@ -98,6 +98,7 @@ from app.vouchers.domain.entities.voucher_transaction import (
     RESULT_SUCCESS,
 )
 from app.vouchers.domain.exceptions import (
+    NoVoucherAvailable,
     TrialAlreadyClaimed,
     TrialDailyCapReached,
     TrialPhoneNotVerified,
@@ -645,12 +646,26 @@ def purchase(
             )
             if claimed >= plan.trial_daily_cap:
                 raise TrialDailyCapReached()
-        if vouchers.count_available(plan.id) < 1:
-            raise VouchersSoldOut()
+        # Reuse the on-demand voucher minting used by paid plans: a verified
+        # free-trial claim must never be rejected just because no trial batch
+        # was pre-generated. The mint labels it "Free trial - <date>" (not
+        # "Online sale") because the plan type is FREE_TRIAL. Phone
+        # verification, identity and daily cap were checked above, so only a
+        # genuinely eligible claim reaches this mint.
+        mint = GenerateSaleVoucherHandler(plans=plans, vouchers=vouchers)
+        mint.ensure_stock(plan.id)
         reference = f"TRIAL-{uuid4().hex[:16].upper()}"
-        voucher = redemption.redeem_available(
-            plan_id=plan.id, mac=mac, phone=phone
-        )
+        try:
+            voucher = redemption.redeem_available(
+                plan_id=plan.id, mac=mac, phone=phone
+            )
+        except NoVoucherAvailable:
+            # Another claim drained the last UNUSED voucher between the stock
+            # check and the claim; mint one more so this verified claim wins.
+            mint.mint_one(plan.id)
+            voucher = redemption.redeem_available(
+                plan_id=plan.id, mac=mac, phone=phone
+            )
         record_attempt(
             activity,
             code=voucher.code.value,
