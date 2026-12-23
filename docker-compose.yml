@@ -92,7 +92,7 @@ x-app-environment: &app-environment
   WG_HUB_ENDPOINT_HOST: ${WG_HUB_ENDPOINT_HOST:-}
   WG_HUB_ENDPOINT_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
   WG_HUB_TIMEOUT_SECONDS: ${WG_HUB_TIMEOUT_SECONDS:-10}
-  WG_VPN_SUBNET: ${WG_VPN_SUBNET:-10.100.0.0/24}
+  WG_VPN_SUBNET: ${WG_VPN_SUBNET:-10.200.0.0/24}
   WG_ROUTER_LISTEN_PORT: ${WG_ROUTER_LISTEN_PORT:-13231}
   WG_HANDSHAKE_TIMEOUT_SECONDS: ${WG_HANDSHAKE_TIMEOUT_SECONDS:-180}
   VPN_HEALTH_INTERVAL_SECONDS: ${VPN_HEALTH_INTERVAL_SECONDS:-60}
@@ -422,9 +422,9 @@ services:
   # Opt-in:  docker compose --profile vpn up -d
   #
   # HOST networking on purpose: wg0 then lives on the host, the host routes
-  # 10.100.0.0/24 into the tunnel and Docker's MASQUERADE rewrites the source
+  # 10.200.0.0/24 into the tunnel and Docker's MASQUERADE rewrites the source
   # to the hub address. Result: the backend, the workers AND FreeRADIUS can all
-  # reach a router at its tunnel IP (10.100.0.x) - exactly like a VPS where the
+  # reach a router at its tunnel IP (10.200.0.x) - exactly like a VPS where the
   # hub is the gateway. No per-container route or capability is needed.
   # ---------------------------------------------------------------------------
   wg-easy:
@@ -444,7 +444,7 @@ services:
       PASSWORD_HASH: ${WG_HUB_PASSWORD_HASH:-}
       WG_PORT: ${WG_HUB_ENDPOINT_PORT:-51820}
       # wg-easy wants a wildcard pattern, not a CIDR.
-      WG_DEFAULT_ADDRESS: ${WG_DEFAULT_ADDRESS:-10.100.0.x}
+      WG_DEFAULT_ADDRESS: ${WG_DEFAULT_ADDRESS:-10.200.0.x}
     volumes:
       - wg_easy_data:/etc/wireguard
     logging: *default-logging

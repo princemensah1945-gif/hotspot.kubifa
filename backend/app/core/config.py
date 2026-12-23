@@ -226,7 +226,7 @@ class Settings(BaseSettings):
     wg_hub_endpoint_port: int = Field(default=51820)
     wg_hub_timeout_seconds: float = Field(default=10.0)
     #: Tunnel subnet; the hub takes .1, routers get .2 and up.
-    wg_vpn_subnet: str = Field(default="10.100.0.0/24")
+    wg_vpn_subnet: str = Field(default="10.200.0.0/24")
     #: UDP port configured on the router's wg-cloud interface.
     wg_router_listen_port: int = Field(default=13231)
     #: A handshake older than this marks the peer DISCONNECTED.
