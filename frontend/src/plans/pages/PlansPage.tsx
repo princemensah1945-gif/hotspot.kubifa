@@ -67,7 +67,6 @@ export function PlansPage() {
             price_minor: input.price_minor,
             billing_cycle: input.billing_cycle,
             duration: input.duration,
-            expiry_days: input.expiry_days,
             upload_speed_mbps: input.upload_speed_mbps,
             download_speed_mbps: input.download_speed_mbps,
             max_devices: input.max_devices,

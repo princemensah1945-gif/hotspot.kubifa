@@ -9,7 +9,23 @@ import type {
   LiveSession,
   SessionState,
 } from '@/sessions/service/sessionService'
-import { formatRemaining, isExpired } from '@/sessions/utils/remaining'
+
+function formatCountdown(totalSeconds: number): string {
+  const total = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours > 0) return `${hours}h${String(minutes).padStart(2, '0')}m`
+  if (minutes > 0) return `${minutes}m${String(seconds).padStart(2, '0')}s`
+  return `${seconds}s`
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) return '—'
+  const iso = /[Zz]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
+}
 
 const STATE_TONES: Record<SessionState, StatusTone> = {
   ACTIVE: 'active',
@@ -119,15 +135,21 @@ export function SessionDetailsModal({
                 {session.plan_name ?? '—'}
                 <span
                   className={`block text-xs ${
-                    isExpired(session.expires_at)
+                    session.remaining_seconds === 0
                       ? 'font-semibold text-[var(--danger)]'
                       : 'text-[var(--muted)]'
                   }`}
                 >
-                  {formatRemaining(session.expires_at)}
+                  {session.remaining_seconds === null
+                    ? '—'
+                    : `${formatCountdown(session.remaining_seconds)} left`}
                 </span>
               </>
             }
+          />
+          <Detail
+            label="Hard Expiry"
+            value={formatDateTime(session.expires_at)}
           />
           <Detail
             label="Voucher"

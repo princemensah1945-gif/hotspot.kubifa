@@ -19,7 +19,6 @@ type TextField =
   | 'name'
   | 'price'
   | 'duration'
-  | 'expiry_days'
   | 'upload_speed_mbps'
   | 'download_speed_mbps'
   | 'max_devices'
@@ -40,7 +39,6 @@ interface FormValues {
   price: string
   billing_cycle: BillingCycle
   duration: string
-  expiry_days: string
   upload_speed_mbps: string
   download_speed_mbps: string
   max_devices: string
@@ -69,7 +67,6 @@ const EMPTY_VALUES: FormValues = {
   price: '',
   billing_cycle: 'HOURS',
   duration: '12',
-  expiry_days: '30',
   upload_speed_mbps: '5',
   download_speed_mbps: '5',
   max_devices: '1',
@@ -112,7 +109,6 @@ function valuesFrom(plan: Plan | null): FormValues {
     price: minorToDecimal(plan.price_minor),
     billing_cycle: plan.billing_cycle,
     duration: String(plan.duration),
-    expiry_days: String(plan.expiry_days ?? 30),
     upload_speed_mbps: String(plan.upload_speed_mbps),
     download_speed_mbps: String(plan.download_speed_mbps),
     max_devices: String(plan.max_devices),
@@ -167,11 +163,6 @@ function validate(
   const duration = parseWhole(values.duration)
   if (duration === null || duration < 1 || duration > 3650) {
     errors.duration = 'Duration must be between 1 and 3650.'
-  }
-
-  const expiryDays = parseWhole(values.expiry_days)
-  if (expiryDays === null || expiryDays < 1 || expiryDays > 3650) {
-    errors.expiry_days = 'Hard expiry must be between 1 and 3650 days.'
   }
 
   const upload = parseWhole(values.upload_speed_mbps)
@@ -387,7 +378,6 @@ export function PlanFormModal({
 
     const priceMinor = decimalToMinor(values.price)
     const duration = parseWhole(values.duration)
-    const expiryDays = parseWhole(values.expiry_days)
     const upload = parseWhole(values.upload_speed_mbps)
     const download = parseWhole(values.download_speed_mbps)
     const devices = parseWhole(values.max_devices)
@@ -433,7 +423,6 @@ export function PlanFormModal({
     if (
       priceMinor === null ||
       duration === null ||
-      expiryDays === null ||
       upload === null ||
       download === null ||
       devices === null ||
@@ -459,7 +448,6 @@ export function PlanFormModal({
       price_minor: values.plan_type === 'FREE_TRIAL' ? 0 : priceMinor,
       billing_cycle: values.billing_cycle,
       duration,
-      expiry_days: expiryDays,
       upload_speed_mbps: upload,
       download_speed_mbps: download,
       max_devices: devices,
@@ -746,32 +734,6 @@ export function PlanFormModal({
             onChange={(event) => setText('duration', event.target.value)}
           />
           <FieldError message={fieldErrors.duration} id="plan-duration-error" />
-        </div>
-
-        <div className="grid gap-1.5">
-          <label className={styles.form.label} htmlFor="plan-expiry-days">
-            Hard Expiry (Days)
-          </label>
-          <input
-            id="plan-expiry-days"
-            className={FIELD_CLASS}
-            value={values.expiry_days}
-            inputMode="numeric"
-            disabled={isSaving}
-            aria-invalid={Boolean(fieldErrors.expiry_days)}
-            aria-describedby={
-              fieldErrors.expiry_days ? 'plan-expiry-days-error' : 'plan-expiry-days-hint'
-            }
-            onChange={(event) => setText('expiry_days', event.target.value)}
-          />
-          <p className="m-0 text-xs text-[var(--muted)]" id="plan-expiry-days-hint">
-            Voucher must be used within this many days of activation, even when
-            paused. Default 30.
-          </p>
-          <FieldError
-            message={fieldErrors.expiry_days}
-            id="plan-expiry-days-error"
-          />
         </div>
 
         <div className="grid gap-1.5">

@@ -95,16 +95,6 @@ class GetCustomerSessionHandler:
 
         live_active = bool(live_state.get("active"))
         live_reachable = bool(live_state.get("reachable"))
-        if hidden:
-            status = HIDDEN
-        elif expired:
-            status = EXPIRED
-        elif live_active:
-            status = ACTIVE
-        elif live_reachable:
-            status = DISCONNECTED
-        else:
-            status = ACTIVE
 
         acct = row.get("acct") or {}
         allowance = _allowance_seconds(row["billing_cycle"], row["duration"])
@@ -115,9 +105,28 @@ class GetCustomerSessionHandler:
         used = acct_used + (live_uptime if live_active else 0)
         if used <= 0:
             used = _fallback_used_seconds(row, acct, now)
-        remaining = max(0, allowance - used) if allowance else None
 
         expires_at = trial_expires if trial and trial_expires is not None else row.get("expires_at")
+        # One remaining clock: whichever limit is reached first ends the session.
+        limits: list[int] = []
+        if allowance:
+            limits.append(max(0, allowance - used))
+        if expires_at is not None:
+            limits.append(max(0, int((expires_at - now).total_seconds())))
+        remaining = min(limits) if limits else None
+        if remaining is not None and remaining <= 0:
+            expired = True
+
+        if hidden:
+            status = HIDDEN
+        elif expired:
+            status = EXPIRED
+        elif live_active:
+            status = ACTIVE
+        elif live_reachable:
+            status = DISCONNECTED
+        else:
+            status = ACTIVE
         bytes_in = int(acct.get("acctinputoctets") or 0) + (
             int(live_state.get("bytes_in") or 0) if live_active else 0
         )

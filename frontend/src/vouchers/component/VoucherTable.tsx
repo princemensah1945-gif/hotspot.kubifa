@@ -23,6 +23,7 @@ export interface VoucherTableProps {
 
 function statusTone(status: VoucherStatus): StatusTone {
   switch (status) {
+    case 'IN_USE':
     case 'UNUSED':
       return 'active'
     case 'LOCKED':
@@ -33,6 +34,10 @@ function statusTone(status: VoucherStatus): StatusTone {
     case 'EXPIRED':
       return 'danger'
   }
+}
+
+function statusLabel(status: VoucherStatus): string {
+  return status === 'IN_USE' ? 'IN USE' : status
 }
 
 function isVoidable(status: VoucherStatus): boolean {
@@ -91,7 +96,10 @@ export function VoucherTable({
       key: 'status',
       header: 'Status',
       render: (voucher) => (
-        <StatusBadge label={voucher.status} tone={statusTone(voucher.status)} />
+        <StatusBadge
+          label={statusLabel(voucher.status)}
+          tone={statusTone(voucher.status)}
+        />
       ),
     },
     {

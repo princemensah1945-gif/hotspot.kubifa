@@ -431,6 +431,7 @@ class SessionService:
             return []
 
         lookups = self._vouchers.find_vouchers_by_macs(list(drafts))
+        now = self._clock()
         sessions: list[LiveSession] = []
         for mac, draft in drafts.items():
             lookup = lookups.get(mac)
@@ -445,8 +446,13 @@ class SessionService:
                 used_seconds += _duration_seconds(_text(draft.connected)) or 0
                 total_bytes_in += max(0, draft.bytes_in)
                 total_bytes_out += max(0, draft.bytes_out)
-            remaining = (
-                max(0, allowance - used_seconds) if allowance else None
+            # Single remaining-time calculation for every surface: the smaller
+            # of the usage allowance left and the hard-expiry deadline left.
+            remaining = _remaining_seconds(
+                allowance=allowance,
+                used_seconds=used_seconds,
+                expires_at=lookup.expires_at if lookup else None,
+                now=now,
             )
             sessions.append(
                 LiveSession(
@@ -537,6 +543,27 @@ def _allowance_seconds(
         return None
     unit = 1 if str(billing_cycle or "HOURS").upper() == "HOURS" else 24
     return int(duration) * unit * 3600
+
+
+def _remaining_seconds(
+    *,
+    allowance: int | None,
+    used_seconds: int,
+    expires_at: datetime | None,
+    now: datetime,
+) -> int | None:
+    """Seconds left on a voucher, clamped at zero.
+
+    A voucher dies at whichever limit is reached first: its connected-time
+    allowance or its hard expiry timestamp. Both the Live Sessions table and
+    the Session Details modal read this value.
+    """
+    limits: list[int] = []
+    if allowance:
+        limits.append(max(0, int(allowance) - int(used_seconds)))
+    if expires_at is not None:
+        limits.append(max(0, int((expires_at - now).total_seconds())))
+    return min(limits) if limits else None
 
 
 def _find(sessions: Sequence[LiveSession], mac: str) -> LiveSession | None:

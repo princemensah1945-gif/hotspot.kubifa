@@ -37,7 +37,7 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.voucher_repo import (
 
 router = APIRouter(prefix="/vouchers", tags=["vouchers"])
 
-StatusFilter = Literal["UNUSED", "LOCKED", "USED", "VOID"]
+StatusFilter = Literal["UNUSED", "LOCKED", "USED", "IN_USE", "VOID", "EXPIRED"]
 
 
 # ------------------------------------------------------------ composition ---
@@ -96,6 +96,7 @@ class VoucherSummaryResponse(BaseModel):
     unused: int
     locked: int
     used: int
+    in_use: int
     void: int
     expired: int
 
@@ -189,6 +190,7 @@ def list_vouchers(
             unused=counts["UNUSED"],
             locked=counts["LOCKED"],
             used=counts["USED"],
+            in_use=counts["IN_USE"],
             void=counts["VOID"],
             expired=counts["EXPIRED"],
         ),

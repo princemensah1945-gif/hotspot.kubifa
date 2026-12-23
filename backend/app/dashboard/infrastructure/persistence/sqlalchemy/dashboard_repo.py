@@ -62,7 +62,9 @@ class SqlAlchemyDashboardRepository:
         statement = select(
             func.count(distinct(VoucherModel.mac_address))
         ).where(
-            VoucherModel.status == VoucherStatus.USED,
+            VoucherModel.status.in_(
+                [VoucherStatus.USED, VoucherStatus.IN_USE]
+            ),
             VoucherModel.mac_address.is_not(None),
             VoucherModel.used_at.is_not(None),
             VoucherModel.used_at >= start,

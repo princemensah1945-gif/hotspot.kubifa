@@ -122,7 +122,7 @@ export function VouchersPage() {
     <p class="muted">WiFi Access Voucher</p>
     <p class="code">${escapeHtml(voucher.formatted_code)}</p>
     <p>${escapeHtml(planLabel)}</p>
-    <p class="muted">${escapeHtml(voucher.status)}</p>
+    <p class="muted">${escapeHtml(voucher.status === 'IN_USE' ? 'IN USE' : voucher.status)}</p>
   </body>
 </html>`)
       win.document.close()

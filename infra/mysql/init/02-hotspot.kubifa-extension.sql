@@ -297,7 +297,7 @@ CREATE TABLE IF NOT EXISTS vouchers (
   plan_id             BIGINT      NOT NULL,
   code                VARCHAR(32) NOT NULL,
   hidden_username     VARCHAR(64) NOT NULL,
-  status              ENUM('UNUSED','LOCKED','USED','VOID','EXPIRED')
+  status              ENUM('UNUSED','LOCKED','USED','IN_USE','VOID','EXPIRED')
                                   NOT NULL DEFAULT 'UNUSED',
   mac_address         VARCHAR(17) DEFAULT NULL,
   locked_at           DATETIME    DEFAULT NULL,

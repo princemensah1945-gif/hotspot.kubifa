@@ -41,7 +41,7 @@ export interface LiveSession {
   /** Plan snapshot: usage duration and cycle (e.g. 12 HOURS). */
   duration: number | null
   billing_cycle: 'HOURS' | 'DAYS' | null
-  /** Plan snapshot: calendar-day hard expiry. */
+  /** Legacy plan snapshot field; hard expiry is derived from `expires_at`. */
   expiry_days: number | null
   allowance_seconds: number | null
   /** Usage time left (allowance minus accounted + live session time). */

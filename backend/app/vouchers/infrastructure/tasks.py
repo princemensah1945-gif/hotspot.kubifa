@@ -30,6 +30,19 @@ from app.devices.infrastructure.persistence.sqlalchemy.device_repo import (
 )
 from app.finance.infrastructure.persistence.sqlalchemy.models import TransactionModel
 from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
+from app.sessions.domain.entities.live_session import (
+    ACTIVE as SESSION_ACTIVE,
+)
+from app.sessions.domain.entities.live_session import (
+    IDLE as SESSION_IDLE,
+)
+from app.sessions.domain.services.session_service import SessionService
+from app.sessions.infrastructure.network.mikrotik_session_adapter import (
+    MikroTikSessionAdapterFactory,
+)
+from app.sessions.infrastructure.persistence.sqlalchemy.session_repo import (
+    SqlAlchemySessionRepository,
+)
 from app.shared.clock import utcnow
 from app.shared.persistence.base import session_scope
 from app.shared.redis import get_redis
@@ -39,6 +52,9 @@ from app.vouchers.domain.services.radius_limits import format_rate_limit
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
 from app.vouchers.infrastructure.network.coa_verifier import RouterCoaVerifier
 from app.vouchers.infrastructure.network.fup_live_usage import RouterFupLiveUsageReader
+from app.vouchers.infrastructure.network.radius_provisioner import (
+    radius_expiration,
+)
 from app.vouchers.infrastructure.network.routeros_binding import RouteroSTrialBinding
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
@@ -72,7 +88,9 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
             vouchers = (
                 session.execute(
                     select(VoucherModel).where(
-                        VoucherModel.status == VoucherStatus.USED,
+                        VoucherModel.status.in_(
+                            [VoucherStatus.USED, VoucherStatus.IN_USE]
+                        ),
                         VoucherModel.fup_enabled.is_(True),
                         VoucherModel.fup_throttled_at.is_(None),
                         VoucherModel.fup_trigger_gb.is_not(None),
@@ -361,7 +379,9 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
             vouchers = (
                 session.execute(
                     select(VoucherModel).where(
-                        VoucherModel.status == VoucherStatus.USED,
+                        VoucherModel.status.in_(
+                            [VoucherStatus.USED, VoucherStatus.IN_USE]
+                        ),
                         VoucherModel.plan_type == "FREE_TRIAL",
                         VoucherModel.trial_expires_at.is_not(None),
                         VoucherModel.trial_expires_at <= now,
@@ -537,7 +557,9 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
             vouchers = (
                 session.execute(
                     select(VoucherModel).where(
-                        VoucherModel.status == VoucherStatus.USED,
+                        VoucherModel.status.in_(
+                            [VoucherStatus.USED, VoucherStatus.IN_USE]
+                        ),
                         VoucherModel.plan_type != "FREE_TRIAL",
                         VoucherModel.expires_at.is_not(None),
                         VoucherModel.expires_at <= now,
@@ -571,3 +593,371 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
             redis.delete(_PAID_EXPIRY_LOCK_KEY)
         except Exception:  # noqa: BLE001 - lock TTL clears it anyway
             logger.warning("Could not release the paid-expiry lock", exc_info=True)
+
+
+# ------------------------------------------------- router reconciliation ---
+_ENTITLEMENTS_LOCK_KEY = "vouchers:enforce-entitlements:lock"
+_ENTITLEMENTS_LOCK_TTL_SECONDS = 120
+
+
+@celery.task(name="vouchers.enforce_entitlements", bind=True, max_retries=0)
+def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
+    """Reconcile voucher state with the router and enforce exhausted limits.
+
+    * A valid voucher with a live router session is ``IN_USE``; when the device
+      is offline it falls back to ``USED`` so it can reconnect.
+    * A live session whose remaining time is ``<= 0`` (allowance spent or hard
+      expiry reached) is disconnected on the router (kick + CoA), its RADIUS
+      identity removed, its ip-binding unbound and the voucher marked
+      ``EXPIRED`` - traffic cannot continue on a 0s voucher.
+    * Offline paid vouchers whose duration/expiry is used up are expired too.
+    * RADIUS ``Session-Timeout`` / ``Expiration`` are refreshed to the remaining
+      window so a fresh RADIUS login can never reset the allowance.
+    """
+    redis = get_redis()
+    if not redis.set(
+        _ENTITLEMENTS_LOCK_KEY, "1", nx=True, ex=_ENTITLEMENTS_LOCK_TTL_SECONDS
+    ):
+        return {"skipped": "previous entitlement sweep still running"}
+
+    in_use = marked_used = expired = failed = 0
+    checked = 0
+    try:
+        sender = PyradCoaSender()
+        settings = get_settings()
+        now = utcnow()
+        with session_scope() as session:
+            devices = SqlAlchemyDeviceRepository(session)
+            binding = RouteroSTrialBinding(
+                devices=devices,
+                adapter_factory=MikroTikAdapterFactory.from_settings(settings),
+            )
+            service = SessionService(
+                devices=devices,
+                vouchers=SqlAlchemySessionRepository(session),
+                adapters=MikroTikSessionAdapterFactory(
+                    MikroTikAdapterFactory.from_settings(settings)
+                ),
+                max_idle_seconds=settings.live_session_max_idle_seconds,
+                clock=utcnow,
+            )
+            try:
+                overview = service.list()
+            except Exception:  # noqa: BLE001 - DB sweep still runs offline
+                logger.exception("Entitlement sweep could not read routers")
+                overview = None
+
+            live_by_code = {}
+            if overview is not None:
+                for live in overview.sessions:
+                    if (
+                        live.voucher_code
+                        and live.state in (SESSION_ACTIVE, SESSION_IDLE)
+                    ):
+                        live_by_code[live.voucher_code] = live
+
+            vouchers = (
+                session.execute(
+                    select(VoucherModel).where(
+                        VoucherModel.status.in_(
+                            [
+                                VoucherStatus.USED,
+                                VoucherStatus.IN_USE,
+                                VoucherStatus.EXPIRED,
+                            ]
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            checked = len(vouchers)
+            handled: set[int] = set()
+
+            for model in vouchers:
+                if model.id is None:
+                    continue
+                username = model.radius_username or model.hidden_username
+                live = live_by_code.get(model.code)
+
+                if model.status == VoucherStatus.EXPIRED:
+                    # EXPIRED is terminal: an on-router session that escaped
+                    # the expiry sweep is kicked and stripped immediately.
+                    if live is not None:
+                        if _disconnect_live_session(
+                            service=service,
+                            sender=sender,
+                            session=session,
+                            live=live,
+                            username=username,
+                        ):
+                            _delete_radius_identity(session, username)
+                            if model.mac_address:
+                                binding.unbind(
+                                    branch_id=model.branch_id,
+                                    mac_address=model.mac_address,
+                                    voucher_code=model.code,
+                                )
+                        else:
+                            failed += 1
+                    handled.add(model.id)
+                    continue
+
+                if model.plan_type == "FREE_TRIAL":
+                    # Trial after-trial policy (CHARGE / CUT_OFF / RUN_DOWN)
+                    # is owned by `vouchers.expire_trials`.
+                    if live is not None:
+                        if model.status != VoucherStatus.IN_USE:
+                            model.status = VoucherStatus.IN_USE
+                            in_use += 1
+                        if live.remaining_seconds is not None:
+                            _sync_radius_window(
+                                session=session,
+                                username=username,
+                                remaining_seconds=live.remaining_seconds,
+                                expires_at=model.expires_at,
+                            )
+                    elif model.status == VoucherStatus.IN_USE:
+                        model.status = VoucherStatus.USED
+                        marked_used += 1
+                    handled.add(model.id)
+                    continue
+
+                if live is not None:
+                    remaining = live.remaining_seconds
+                    live_bytes = max(0, live.total_bytes_in) + max(
+                        0, live.total_bytes_out
+                    )
+                    if (remaining is not None and remaining <= 0) or _data_exhausted(
+                        model, live_bytes
+                    ):
+                        if _disconnect_live_session(
+                            service=service,
+                            sender=sender,
+                            session=session,
+                            live=live,
+                            username=username,
+                        ):
+                            _expire_voucher(
+                                session=session,
+                                binding=binding,
+                                model=model,
+                                now=now,
+                            )
+                            expired += 1
+                        else:
+                            failed += 1
+                        handled.add(model.id)
+                        continue
+                    if model.status != VoucherStatus.IN_USE:
+                        model.status = VoucherStatus.IN_USE
+                        in_use += 1
+                    _sync_radius_window(
+                        session=session,
+                        username=username,
+                        remaining_seconds=remaining,
+                        expires_at=model.expires_at,
+                    )
+                    handled.add(model.id)
+
+            for model in vouchers:
+                if model.id in handled:
+                    continue
+                username = model.radius_username or model.hidden_username
+                used = _accounted_seconds(session, username)
+                used_bytes = _accounted_bytes(session, username)
+                remaining = _remaining_seconds_for(model, used, now)
+                if (remaining is not None and remaining <= 0) or _data_exhausted(
+                    model, used_bytes
+                ):
+                    _expire_voucher(
+                        session=session,
+                        binding=binding,
+                        model=model,
+                        now=now,
+                    )
+                    expired += 1
+                    continue
+                if model.status == VoucherStatus.IN_USE:
+                    model.status = VoucherStatus.USED
+                    marked_used += 1
+                _sync_radius_window(
+                    session=session,
+                    username=username,
+                    remaining_seconds=remaining,
+                    expires_at=model.expires_at,
+                )
+
+        return {
+            "checked": checked,
+            "in_use": in_use,
+            "used": marked_used,
+            "expired": expired,
+            "failed": failed,
+        }
+    finally:
+        try:
+            redis.delete(_ENTITLEMENTS_LOCK_KEY)
+        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
+            logger.warning(
+                "Could not release the entitlement lock", exc_info=True
+            )
+
+
+def _disconnect_live_session(
+    *,
+    service: SessionService,
+    sender: PyradCoaSender,
+    session: Session,
+    live: Any,
+    username: str,
+) -> bool:
+    """Force-disconnect one live session; True when the router confirmed it."""
+    device_ip = _active_nas_ip(session, username) or live.host_ip
+    coa_ok = bool(
+        device_ip
+        and sender.disconnect(username=username, device_ip=str(device_ip))
+    )
+    kicked = False
+    if live.can_kick:
+        try:
+            service.kick(live.mac, device_id=live.device_id)
+            kicked = True
+        except Exception:  # noqa: BLE001 - CoA may already have dropped it
+            logger.warning(
+                "Router kick failed for %s during entitlement enforcement",
+                live.mac,
+                exc_info=True,
+            )
+    if not (coa_ok or kicked):
+        logger.error(
+            "Could not disconnect exhausted voucher %s on %s",
+            username,
+            live.host_ip,
+        )
+        return False
+    return True
+
+
+def _expire_voucher(
+    *,
+    session: Session,
+    binding: RouteroSTrialBinding,
+    model: VoucherModel,
+    now,
+) -> None:
+    """Terminally expire a voucher and strip every way back onto the router."""
+    username = model.radius_username or model.hidden_username
+    _delete_radius_identity(session, username)
+    model.status = VoucherStatus.EXPIRED
+    model.deactivated_at = now
+    if model.plan_type == "FREE_TRIAL":
+        session.execute(
+            update(TrialClaimModel)
+            .where(TrialClaimModel.voucher_id == model.id)
+            .values(deactivated_at=now)
+        )
+    if model.mac_address:
+        binding.unbind(
+            branch_id=model.branch_id,
+            mac_address=model.mac_address,
+            voucher_code=model.code,
+        )
+
+
+def _sync_radius_window(
+    *,
+    session: Session,
+    username: str,
+    remaining_seconds: int | None,
+    expires_at: Any,
+) -> None:
+    """Keep the RADIUS reply aligned with the remaining entitlement window."""
+    if remaining_seconds is not None:
+        value = str(max(0, int(remaining_seconds)))
+        result = session.execute(
+            update(RadReplyModel)
+            .where(
+                RadReplyModel.username == username,
+                RadReplyModel.attribute == "Session-Timeout",
+            )
+            .values(value=value)
+        )
+        if result.rowcount == 0:
+            session.add(
+                RadReplyModel(
+                    username=username,
+                    attribute="Session-Timeout",
+                    op="=",
+                    value=value,
+                )
+            )
+    if expires_at is not None:
+        result = session.execute(
+            update(RadCheckModel)
+            .where(
+                RadCheckModel.username == username,
+                RadCheckModel.attribute == "Expiration",
+            )
+            .values(value=radius_expiration(expires_at))
+        )
+        if result.rowcount == 0:
+            session.add(
+                RadCheckModel(
+                    username=username,
+                    attribute="Expiration",
+                    op=":=",
+                    value=radius_expiration(expires_at),
+                )
+            )
+
+
+def _accounted_seconds(session: Session, username: str) -> int:
+    value = session.execute(
+        text(
+            """
+            SELECT COALESCE(SUM(acctsessiontime), 0)
+              FROM radacct
+             WHERE username = :username
+            """
+        ),
+        {"username": username},
+    ).scalar_one()
+    return max(0, int(value or 0))
+
+
+def _accounted_bytes(session: Session, username: str) -> int:
+    value = session.execute(
+        text(
+            """
+            SELECT COALESCE(
+                       SUM(COALESCE(acctinputoctets, 0)
+                           + COALESCE(acctoutputoctets, 0)),
+                       0
+                   )
+              FROM radacct
+             WHERE username = :username
+            """
+        ),
+        {"username": username},
+    ).scalar_one()
+    return max(0, int(value or 0))
+
+
+def _data_exhausted(model: VoucherModel, used_bytes: int) -> bool:
+    if not model.data_limit_gb:
+        return False
+    return int(used_bytes) >= int(model.data_limit_gb) * GIGABYTE_BYTES
+
+
+def _remaining_seconds_for(
+    model: VoucherModel, used_seconds: int, now
+) -> int | None:
+    hours_per_unit = 1 if str(model.billing_cycle or "HOURS").upper() == "HOURS" else 24
+    allowance = int(model.duration or 0) * hours_per_unit * 3600
+    limits: list[int] = []
+    if allowance > 0:
+        limits.append(max(0, allowance - int(used_seconds)))
+    if model.expires_at is not None:
+        limits.append(max(0, int((model.expires_at - now).total_seconds())))
+    return min(limits) if limits else None

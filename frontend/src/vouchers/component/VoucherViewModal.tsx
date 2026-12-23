@@ -7,6 +7,7 @@ import type { Voucher, VoucherStatus } from '@/vouchers/service/voucherService'
 
 function statusTone(status: VoucherStatus): StatusTone {
   switch (status) {
+    case 'IN_USE':
     case 'UNUSED':
       return 'active'
     case 'LOCKED':
@@ -17,6 +18,10 @@ function statusTone(status: VoucherStatus): StatusTone {
     case 'EXPIRED':
       return 'danger'
   }
+}
+
+function statusLabel(status: VoucherStatus): string {
+  return status === 'IN_USE' ? 'IN USE' : status
 }
 
 function formatDate(value: string | null): string {
@@ -67,7 +72,15 @@ export function VoucherViewModal({
                 </span>
               }
             />
-            <Detail label="Status" value={<StatusBadge label={voucher.status} tone={statusTone(voucher.status)} />} />
+            <Detail
+              label="Status"
+              value={
+                <StatusBadge
+                  label={statusLabel(voucher.status)}
+                  tone={statusTone(voucher.status)}
+                />
+              }
+            />
             <Detail label="Batch Name" value={voucher.batch_name ?? '—'} />
             <Detail label="Target Plan" value={planName(voucher.plan_id)} />
             <Detail

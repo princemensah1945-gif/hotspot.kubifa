@@ -182,7 +182,9 @@ class SqlAlchemyVoucherRepository:
             update(VoucherModel)
             .where(
                 VoucherModel.id == voucher_id,
-                VoucherModel.status == VoucherStatus.USED,
+                VoucherModel.status.in_(
+                    [VoucherStatus.USED, VoucherStatus.IN_USE]
+                ),
             )
             .values(mac_address=active_mac, updated_at=at)
         )
@@ -383,6 +385,7 @@ class SqlAlchemyVoucherRepository:
             "UNUSED": counts.get("UNUSED", 0),
             "LOCKED": counts.get("LOCKED", 0),
             "USED": counts.get("USED", 0),
+            "IN_USE": counts.get("IN_USE", 0),
             "VOID": counts.get("VOID", 0),
             "EXPIRED": counts.get("EXPIRED", 0),
         }
@@ -544,7 +547,11 @@ class SqlAlchemyVoucherRepository:
         model = self._session.get(VoucherModel, claim.voucher_id)
         if model is None:
             return None
-        if model.status not in (VoucherStatus.USED, VoucherStatus.LOCKED):
+        if model.status not in (
+            VoucherStatus.USED,
+            VoucherStatus.IN_USE,
+            VoucherStatus.LOCKED,
+        ):
             return None
         if (model.mac_address or "") != mac_address:
             return None
@@ -685,6 +692,11 @@ def _filters(
     status: VoucherStatus | None,
     batch_id: int | None,
 ) -> list[Any]:
+    """Row filters for the admin registry - every status is visible.
+
+    EXPIRED vouchers (paid or trial) stay in the registry so counts, filters
+    and table rows always reconcile.
+    """
     filters: list[Any] = []
     if branch_id is not None:
         filters.append(VoucherModel.branch_id == branch_id)
@@ -694,16 +706,6 @@ def _filters(
         filters.append(VoucherModel.status == status)
     if batch_id is not None:
         filters.append(VoucherModel.batch_id == batch_id)
-    # Expired/deactivated trials are hidden from admin voucher lists/exports.
-    filters.append(
-        or_(
-            VoucherModel.plan_type != "FREE_TRIAL",
-            and_(
-                VoucherModel.status != VoucherStatus.EXPIRED,
-                VoucherModel.deactivated_at.is_(None),
-            ),
-        )
-    )
     return filters
 
 

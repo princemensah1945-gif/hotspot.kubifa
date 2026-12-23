@@ -21,6 +21,8 @@ class VoucherStatus(StrEnum):
     UNUSED = "UNUSED"
     LOCKED = "LOCKED"
     USED = "USED"
+    #: Redeemed and currently bound to a live, router-verified session.
+    IN_USE = "IN_USE"
     VOID = "VOID"
     EXPIRED = "EXPIRED"
 
@@ -47,12 +49,23 @@ class PlanType(StrEnum):
 
 
 # The only legal transitions. Everything else is rejected by the domain.
+#
+# IN_USE and USED are two live states of a redeemed voucher: IN_USE means the
+# device has a verified active session on the router, USED means the voucher is
+# still valid but the user is offline (a reconnect returns it to IN_USE).
+# EXPIRED is terminal.
 _ALLOWED_TRANSITIONS: dict[VoucherStatus, frozenset[VoucherStatus]] = {
     VoucherStatus.UNUSED: frozenset({VoucherStatus.LOCKED, VoucherStatus.VOID}),
     VoucherStatus.LOCKED: frozenset(
-        {VoucherStatus.USED, VoucherStatus.UNUSED, VoucherStatus.VOID}
+        {
+            VoucherStatus.IN_USE,
+            VoucherStatus.USED,
+            VoucherStatus.UNUSED,
+            VoucherStatus.VOID,
+        }
     ),
-    VoucherStatus.USED: frozenset({VoucherStatus.EXPIRED}),
+    VoucherStatus.USED: frozenset({VoucherStatus.IN_USE, VoucherStatus.EXPIRED}),
+    VoucherStatus.IN_USE: frozenset({VoucherStatus.USED, VoucherStatus.EXPIRED}),
     VoucherStatus.EXPIRED: frozenset(),
     VoucherStatus.VOID: frozenset(),
 }
@@ -155,14 +168,19 @@ class Voucher:
             )
 
     def expiry_from(self, start: datetime) -> datetime:
-        """Usage-duration window (free trials keep using this)."""
+        """Hard expiry: exactly the package duration from activation.
+
+        This is the single source of truth for both paid and free vouchers -
+        an hours package ends after that many hours, a days package after that
+        many days. There is no separate calendar grace window.
+        """
         if self.billing_cycle is BillingCycle.HOURS:
             return start + timedelta(hours=self.duration)
         return start + timedelta(days=self.duration)
 
     def hard_expiry_from(self, start: datetime) -> datetime:
-        """Absolute deadline: voucher dies `expiry_days` after activation."""
-        return start + timedelta(days=self.expiry_days)
+        """Backwards-compatible alias of `expiry_from` (duration-based)."""
+        return self.expiry_from(start)
 
     @property
     def duration_seconds(self) -> int:

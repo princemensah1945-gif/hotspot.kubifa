@@ -49,7 +49,7 @@ _MONTHS = (
 )
 
 
-def _radius_expiration(value: datetime) -> str:
+def radius_expiration(value: datetime) -> str:
     """FreeRADIUS `Expiration` format: `Jan 25 2027 14:00:00`."""
     return (
         f"{_MONTHS[value.month - 1]} {value.day:02d} {value.year} "
@@ -156,7 +156,7 @@ class SqlRadiusProvisioner:
                     username=username,
                     attribute="Expiration",
                     op=":=",
-                    value=_radius_expiration(expires_at),
+                    value=radius_expiration(expires_at),
                 ),
                 *reply_rows,
                 RadUserGroupModel(

@@ -81,12 +81,7 @@ export function PlanTable({
       key: 'duration',
       header: 'Duration',
       render: (plan) => (
-        <div className="flex flex-col items-start gap-0.5">
-          <span className={styles.table.cellActive}>{formatDuration(plan)}</span>
-          <span className={`${styles.table.cellMuted} text-[11px]`}>
-            Valid {plan.expiry_days} day{plan.expiry_days === 1 ? '' : 's'}
-          </span>
-        </div>
+        <span className={styles.table.cellActive}>{formatDuration(plan)}</span>
       ),
     },
     {

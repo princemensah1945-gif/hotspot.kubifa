@@ -91,7 +91,9 @@ class SqlAlchemyVoucherTransactionRepository:
                 VoucherTransactionModel.voucher_id == VoucherModel.id,
             )
             .where(
-                VoucherModel.status == VoucherStatus.USED,
+                VoucherModel.status.in_(
+                    [VoucherStatus.USED, VoucherStatus.IN_USE]
+                ),
                 VoucherModel.used_at.is_not(None),
                 VoucherTransactionModel.id.is_(None),
             )

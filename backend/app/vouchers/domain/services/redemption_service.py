@@ -165,13 +165,9 @@ class RedemptionService:
         voucher_id = voucher.id
 
         activated_at = self._clock()
-        if voucher.plan_type is PlanType.FREE_TRIAL:
-            # Trials keep their short duration-based window.
-            expires_at = voucher.expiry_from(activated_at)
-        else:
-            # Paid vouchers get a hard calendar deadline; usage allowance is
-            # enforced separately by Session-Timeout / accounting.
-            expires_at = voucher.hard_expiry_from(activated_at)
+        # Hard expiry is the package duration from activation - one clock for
+        # paid and free vouchers alike (2 hours = 2 hours, 24 days = 24 days).
+        expires_at = voucher.expiry_from(activated_at)
         trial_phone: str | None = None
         if voucher.plan_type is PlanType.FREE_TRIAL:
             if not phone:
@@ -255,7 +251,10 @@ class RedemptionService:
         if existing.status is VoucherStatus.VOID:
             raise VoucherVoided()
 
-        if existing.status is VoucherStatus.USED:
+        if existing.status is VoucherStatus.EXPIRED:
+            raise VoucherExpired(existing.expires_at)
+
+        if existing.status in (VoucherStatus.USED, VoucherStatus.IN_USE):
             return self._reuse_or_rebind(existing, mac)
 
         if (
@@ -358,13 +357,11 @@ class RedemptionService:
 
     @staticmethod
     def _expires_at(voucher: Voucher, now: datetime) -> datetime:
-        """The hard deadline; derived for legacy rows without one."""
+        """The hard deadline; derived from duration for legacy rows."""
         if voucher.expires_at is not None:
             return voucher.expires_at
         start = voucher.used_at or now
-        if voucher.plan_type is PlanType.FREE_TRIAL:
-            return voucher.expiry_from(start)
-        return voucher.hard_expiry_from(start)
+        return voucher.expiry_from(start)
 
     def _remaining_seconds(self, voucher: Voucher) -> int:
         """Usage allowance minus accounted session time (only connected time counts)."""

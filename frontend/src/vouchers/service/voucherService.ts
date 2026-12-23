@@ -9,6 +9,7 @@ export type VoucherStatus =
   | 'UNUSED'
   | 'LOCKED'
   | 'USED'
+  | 'IN_USE'
   | 'VOID'
   | 'EXPIRED'
 
@@ -35,6 +36,7 @@ export interface VoucherSummary {
   unused: number
   locked: number
   used: number
+  in_use: number
   void: number
   expired: number
 }

@@ -1027,7 +1027,10 @@ def redeem(
         raise
 
     # Re-entering a code this device already holds is not a new sale.
-    already_active = prior is not None and prior.status is VoucherStatus.USED
+    already_active = prior is not None and prior.status in (
+        VoucherStatus.USED,
+        VoucherStatus.IN_USE,
+    )
     record_attempt(
         activity,
         code=voucher.code,

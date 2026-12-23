@@ -17,6 +17,7 @@ const EMPTY_SUMMARY: VoucherSummary = {
   unused: 0,
   locked: 0,
   used: 0,
+  in_use: 0,
   void: 0,
   expired: 0,
 }

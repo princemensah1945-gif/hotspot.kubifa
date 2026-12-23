@@ -72,6 +72,22 @@ for f in 01-radiusschema.sql 02-hotspot.kubifa-extension.sql; do
 	mysql_app < "$DIR/$f"
 done
 
+# ------------------------------------------------- 2b. schema backfill ---
+# Existing volumes keep their old ENUM, so widen it in place. Re-running is a
+# no-op. Then normalise paid vouchers: hard expiry is the package duration
+# from activation, so replace the legacy expiry_days-based deadline.
+echo "db-init: ensuring vouchers.status includes IN_USE"
+mysql_app -e "ALTER TABLE vouchers MODIFY status ENUM('UNUSED','LOCKED','USED','IN_USE','VOID','EXPIRED') NOT NULL DEFAULT 'UNUSED';";
+echo "db-init: normalising voucher hard expiry to package duration"
+mysql_app -e "UPDATE vouchers
+  SET expires_at = CASE
+    WHEN UPPER(billing_cycle) = 'HOURS' THEN DATE_ADD(used_at, INTERVAL duration HOUR)
+    ELSE DATE_ADD(used_at, INTERVAL duration DAY)
+  END
+  WHERE status IN ('USED','IN_USE')
+    AND plan_type <> 'FREE_TRIAL'
+    AND used_at IS NOT NULL";
+
 # --------------------------------------------------------------- 3. roles ---
 # Never fatal: FreeRADIUS is the only consumer of the radius account.
 if [ "${DB_INIT_ROLES:-1}" = "1" ] && [ -n "${RADIUS_DB_USER:-}" ]; then

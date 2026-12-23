@@ -210,14 +210,23 @@ export function SessionTable({
     },
     {
       key: 'hard_expiry',
-      header: 'Hard Expiry (Days)',
+      header: 'Hard Expiry',
       render: (session) => {
-        if (session.expiry_days === null) {
+        if (!session.expires_at) {
           return <span className={styles.table.cellMuted}>-</span>
         }
+        const iso = /[Zz]|[+-]\d{2}:\d{2}$/.test(session.expires_at)
+          ? session.expires_at
+          : `${session.expires_at}Z`
+        const expires = new Date(iso)
         return (
-          <span className={`whitespace-nowrap ${styles.table.cellActive}`}>
-            {session.expiry_days} day{session.expiry_days === 1 ? '' : 's'}
+          <span
+            className={`whitespace-nowrap ${styles.table.cellActive}`}
+            title="Package duration ends at this time"
+          >
+            {Number.isNaN(expires.getTime())
+              ? '—'
+              : expires.toLocaleString()}
           </span>
         )
       },

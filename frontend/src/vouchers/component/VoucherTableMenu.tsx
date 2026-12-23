@@ -18,9 +18,11 @@ interface VoucherTableMenuProps {
 }
 
 const STATUS_OPTIONS: { value: VoucherStatus; label: string }[] = [
+  { value: 'IN_USE', label: 'In Use' },
+  { value: 'USED', label: 'Used' },
+  { value: 'EXPIRED', label: 'Expired' },
   { value: 'UNUSED', label: 'Unused' },
   { value: 'LOCKED', label: 'Locked' },
-  { value: 'USED', label: 'Used' },
   { value: 'VOID', label: 'Void' },
 ]
 

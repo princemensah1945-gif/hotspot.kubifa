@@ -60,7 +60,7 @@ class VoucherRepository(Protocol):
         ...
 
     def summary(self) -> dict[str, int]:
-        """Count vouchers per status (UNUSED/LOCKED/USED/VOID)."""
+        """Count vouchers per status (UNUSED/LOCKED/USED/IN_USE/VOID/EXPIRED)."""
         ...
 
     def count_available(self, plan_id: int) -> int:

@@ -73,7 +73,8 @@ export interface PlanInput {
   currency?: string
   billing_cycle: BillingCycle
   duration: number
-  expiry_days: number
+  /** Legacy hard-expiry field; expiry is now always the package duration. */
+  expiry_days?: number
   upload_speed_mbps: number
   download_speed_mbps: number
   max_devices: number
