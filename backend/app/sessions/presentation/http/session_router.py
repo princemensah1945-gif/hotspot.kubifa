@@ -161,6 +161,9 @@ class LiveSessionResponse(BaseModel):
     remaining_seconds: int | None = None
     total_bytes_in: int = 0
     total_bytes_out: int = 0
+    data_used_in: int = 0
+    data_used_out: int = 0
+    data_used_bytes: int = 0
     data_limit_gb: int | None = None
     fup_enabled: bool = False
     fup_throttled: bool = False

@@ -107,6 +107,22 @@ class LiveSession:
     def total_bytes(self) -> int:
         return max(0, self.bytes_in) + max(0, self.bytes_out)
 
+    # `bytes_in`/`bytes_out` are the CURRENT connection's router counters;
+    # `total_bytes_in`/`total_bytes_out` are the voucher's data usage
+    # (completed sessions + the current one). Every UI surface must render
+    # these three, never the per-connection counters.
+    @property
+    def data_used_in(self) -> int:
+        return max(0, self.total_bytes_in)
+
+    @property
+    def data_used_out(self) -> int:
+        return max(0, self.total_bytes_out)
+
+    @property
+    def data_used_bytes(self) -> int:
+        return self.data_used_in + self.data_used_out
+
     @property
     def is_online(self) -> bool:
         return self.state in {ACTIVE, IDLE, BYPASSED, CONNECTED}

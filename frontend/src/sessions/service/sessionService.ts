@@ -50,6 +50,12 @@ export interface LiveSession {
   total_bytes_in: number
   /** Cumulative download bytes (completed sessions + current session). */
   total_bytes_out: number
+  /** Data used, upload side (total_bytes_in). Table + modal render this. */
+  data_used_in: number
+  /** Data used, download side (total_bytes_out). Table + modal render this. */
+  data_used_out: number
+  /** Data used, total = data_used_in + data_used_out. */
+  data_used_bytes: number
   /** Plan snapshot: data cap in GB (null = unlimited). */
   data_limit_gb: number | null
   /** Plan snapshot: FUP configured on the voucher. */

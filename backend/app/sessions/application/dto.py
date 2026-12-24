@@ -45,6 +45,9 @@ class LiveSessionDTO:
     remaining_seconds: int | None
     total_bytes_in: int
     total_bytes_out: int
+    data_used_in: int
+    data_used_out: int
+    data_used_bytes: int
     data_limit_gb: int | None
     fup_enabled: bool
     fup_throttled: bool
@@ -78,6 +81,9 @@ class LiveSessionDTO:
             remaining_seconds=session.remaining_seconds,
             total_bytes_in=session.total_bytes_in,
             total_bytes_out=session.total_bytes_out,
+            data_used_in=session.data_used_in,
+            data_used_out=session.data_used_out,
+            data_used_bytes=session.data_used_bytes,
             data_limit_gb=session.data_limit_gb,
             fup_enabled=session.fup_applied,
             fup_throttled=session.fup_throttled,

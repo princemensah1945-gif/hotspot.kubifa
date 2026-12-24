@@ -149,17 +149,17 @@ export function SessionTable({
       render: (session) => (
         <div className="min-w-[150px]">
           <p className={`m-0 font-mono ${styles.table.cellActive}`}>
-            {formatBytes(session.total_bytes_in + session.total_bytes_out)}
+            {formatBytes(session.data_used_bytes)}
           </p>
           <p className={`m-0 whitespace-nowrap font-mono text-[11px] ${styles.table.cellMuted}`}>
             {/* RouterOS bytes-in = received from the client (upload),
                 bytes-out = sent to the client (download). */}
             <span className="text-[var(--danger)]">
-              {formatBytes(session.total_bytes_in)}
+              {formatBytes(session.data_used_in)}
             </span>
             <span className="text-[var(--muted)]"> · </span>
             <span className="text-[var(--success)]">
-              {formatBytes(session.total_bytes_out)}
+              {formatBytes(session.data_used_out)}
             </span>
           </p>
         </div>

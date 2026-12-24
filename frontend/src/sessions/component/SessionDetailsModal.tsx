@@ -115,14 +115,14 @@ export function SessionDetailsModal({
             label="Data used"
             value={
               <span className="font-mono">
-                {formatBytes(session.bytes_in + session.bytes_out)}
+                {formatBytes(session.data_used_bytes)}
                 <span className="mt-1 block text-xs">
                   <span className="text-[var(--danger)]">
-                    Upload {formatBytes(session.bytes_in)}
+                    Upload {formatBytes(session.data_used_in)}
                   </span>
                   <span className="text-[var(--muted)]"> · </span>
                   <span className="text-[var(--success)]">
-                    Download {formatBytes(session.bytes_out)}
+                    Download {formatBytes(session.data_used_out)}
                   </span>
                 </span>
               </span>

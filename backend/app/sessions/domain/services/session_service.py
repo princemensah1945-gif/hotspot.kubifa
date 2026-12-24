@@ -35,7 +35,10 @@ from app.sessions.domain.exceptions import (
     SessionActionNotConfirmed,
     SessionNotFound,
 )
-from app.sessions.domain.repositories.session_repository import SessionRepository
+from app.sessions.domain.repositories.session_repository import (
+    SessionRepository,
+    VoucherLookup,
+)
 from app.shared.clock import utcnow
 
 _DEVICE_PAGE_LIMIT: Final = 500
@@ -440,12 +443,11 @@ class SessionService:
                 lookup.billing_cycle if lookup else None,
             )
             used_seconds = (lookup.used_seconds if lookup else 0) or 0
-            total_bytes_in = (lookup.used_bytes_in if lookup else 0) or 0
-            total_bytes_out = (lookup.used_bytes_out if lookup else 0) or 0
             if draft.state in (ACTIVE, IDLE):
                 used_seconds += _duration_seconds(_text(draft.connected)) or 0
-                total_bytes_in += max(0, draft.bytes_in)
-                total_bytes_out += max(0, draft.bytes_out)
+            # One voucher usage calculation for every surface (Live Sessions
+            # table, Session Details modal, FUP/expiry sweeps).
+            data_used_in, data_used_out = _data_used_bytes(lookup, draft)
             # Single remaining-time calculation for every surface: the smaller
             # of the usage allowance left and the hard-expiry deadline left.
             remaining = _remaining_seconds(
@@ -479,8 +481,8 @@ class SessionService:
                     expiry_days=lookup.expiry_days if lookup else None,
                     allowance_seconds=allowance,
                     remaining_seconds=remaining,
-                    total_bytes_in=total_bytes_in,
-                    total_bytes_out=total_bytes_out,
+                    total_bytes_in=data_used_in,
+                    total_bytes_out=data_used_out,
                     data_limit_gb=(
                         lookup.data_limit_gb if lookup else None
                     ),
@@ -543,6 +545,33 @@ def _allowance_seconds(
         return None
     unit = 1 if str(billing_cycle or "HOURS").upper() == "HOURS" else 24
     return int(duration) * unit * 3600
+
+
+def _data_used_bytes(
+    lookup: VoucherLookup | None, draft: _Draft
+) -> tuple[int, int]:
+    """The voucher's data usage as (upload, download) bytes.
+
+    Single source of truth for every byte figure the UI shows (Live Sessions
+    table, Session Details modal) and for the sweeps that compare against the
+    data cap:
+
+    * completed sessions come from RADIUS accounting - `VoucherLookup` already
+      sums only `radacct` rows with `acctstoptime IS NOT NULL`, so the row of
+      the connection that is still open is never included;
+    * the current connection comes from the router's `/ip/hotspot/active`
+      counters (`bytes-in` = received from the client = upload,
+      `bytes-out` = sent to the client = download).
+
+    The two sets are disjoint, so adding them can not double count a byte, and
+    it works when the device is offline too (the live counters are then zero).
+    """
+    upload = int((lookup.used_bytes_in if lookup else 0) or 0)
+    download = int((lookup.used_bytes_out if lookup else 0) or 0)
+    if draft.state in (ACTIVE, IDLE):
+        upload += max(0, int(draft.bytes_in or 0))
+        download += max(0, int(draft.bytes_out or 0))
+    return upload, download
 
 
 def _remaining_seconds(
