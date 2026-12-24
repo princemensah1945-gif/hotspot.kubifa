@@ -1,7 +1,10 @@
 """Public plan catalogue, mounted at `/api/v1/public/plans`.
 
 No authentication: the captive portal lists the plans a customer can buy.
-Only active plans are ever exposed here.
+Only active plans are ever exposed here. A FREE_TRIAL plan disappears for the
+rest of the local calendar day once its (plan, branch) bucket reached
+`trial_daily_cap` - the same rule the claim endpoint enforces, resetting at
+midnight in APP_TIMEZONE.
 """
 
 from __future__ import annotations
@@ -9,6 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict
 
+from app.core.config import get_settings
+from app.dashboard.domain.value_objects.dashboard_metrics import local_day_window
 from app.plans.application.queries.list_plans import ListPlansHandler, ListPlansQuery
 from app.plans.presentation.http.plan_router import get_list_plans_handler
 from app.shared.customer_auth import (
@@ -75,18 +80,43 @@ def list_public_plans(
             branch_id=branch_id,
         )
     )
-    hide_trial = _trial_available_to_customer(request, vouchers)
-    items = [
-        item
+    # A FREE_TRIAL plan is invisible to customers for the rest of the local
+    # calendar day once its (plan, branch) bucket hit `trial_daily_cap`. The
+    # claim endpoint enforces the same bucket with the same window - hiding is
+    # convenience, the 429 is the guarantee.
+    window = local_day_window(get_settings().app_timezone, days=1)
+    trial_ids = [
+        item.id
         for item in result.items
-        if not (hide_trial and str(item.plan_type).upper() == "FREE_TRIAL")
+        if str(item.plan_type).upper() == "FREE_TRIAL"
     ]
+    claims_by_bucket = vouchers.trial_claims_by_plan(
+        plan_ids=trial_ids, start=window.start_utc, end=window.end_utc
+    )
+    hide_trial = _trial_available_to_customer(request, vouchers)
+    items: list[PublicPlanResponse] = []
+    filtered = False
+    for item in result.items:
+        if str(item.plan_type).upper() == "FREE_TRIAL":
+            if hide_trial or _trial_cap_reached(item, claims_by_bucket):
+                filtered = True
+                continue
+        items.append(PublicPlanResponse.model_validate(item))
     return PublicPlanListResponse(
-        items=[PublicPlanResponse.model_validate(item) for item in items],
-        total=len(items) if hide_trial else result.total,
+        items=items,
+        total=len(items) if filtered else result.total,
         page=result.page,
         page_size=result.page_size,
     )
+
+
+def _trial_cap_reached(plan, claims_by_bucket: dict[tuple[int, int], int]) -> bool:
+    """Today's claims for this plan's bucket already reached its daily cap."""
+    cap = int(getattr(plan, "trial_daily_cap", 0) or 0)
+    if cap <= 0:
+        return False
+    bucket = (int(plan.id), int(plan.branch_id))
+    return claims_by_bucket.get(bucket, 0) >= cap
 
 
 def _trial_available_to_customer(

@@ -13,7 +13,6 @@ the Redis cache, and the Sessions context's live snapshot provider.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
@@ -54,12 +53,6 @@ from app.sessions.domain.entities.live_session import (
 from app.sessions.domain.services.session_service import SessionService
 from app.sessions.presentation.http.session_router import get_session_service
 from app.shared.persistence.dependencies import get_db
-from app.vouchers.application.queries.get_voucher_sales_metrics import (
-    GetVoucherSalesMetricsHandler,
-)
-from app.vouchers.infrastructure.persistence.sqlalchemy.voucher_transaction_repo import (
-    SqlAlchemyVoucherTransactionRepository,
-)
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -69,20 +62,6 @@ def get_dashboard_repository(
     session: Session = Depends(get_db),
 ) -> DashboardRepository:
     return SqlAlchemyDashboardRepository(session)
-
-
-def get_voucher_revenue(
-    session: Session = Depends(get_db),
-) -> Callable[[datetime, datetime], int]:
-    """Voucher money for the Revenue Today card, sourced from Finance's table."""
-    handler = GetVoucherSalesMetricsHandler(
-        SqlAlchemyVoucherTransactionRepository(session)
-    )
-
-    def load(start: datetime, end: datetime) -> int:
-        return handler.handle(start=start, end=end).revenue_minor
-
-    return load
 
 
 def get_live_session_metrics(
@@ -124,15 +103,11 @@ def get_summary_handler(
     live_sessions: Callable[[], SessionMetrics] = Depends(
         get_live_session_metrics
     ),
-    voucher_revenue: Callable[[datetime, datetime], int] = Depends(
-        get_voucher_revenue
-    ),
 ) -> GetDashboardSummaryHandler:
     return GetDashboardSummaryHandler(
         repository=repository,
         live_sessions=live_sessions,
         timezone=get_settings().app_timezone,
-        voucher_revenue=voucher_revenue,
     )
 
 

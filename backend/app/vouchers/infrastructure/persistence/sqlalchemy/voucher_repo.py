@@ -7,7 +7,9 @@ read-then-write race staying benign.
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -34,6 +36,8 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     VoucherHandoffTokenModel,
     VoucherModel,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SqlAlchemyVoucherRepository:
@@ -508,6 +512,107 @@ class SqlAlchemyVoucherRepository:
                 )
             ).scalar_one()
         )
+
+    def count_trial_claims_between(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        start: datetime,
+        end: datetime,
+        lock: bool = False,
+    ) -> int:
+        """Claims of one bucket inside the local calendar day.
+
+        With `lock=True` the rows are read with `FOR UPDATE`, which turns the
+        statement into a current read (it waits for, and then sees, a claim a
+        concurrent request just committed) and pins the bucket until commit.
+        The cap check then happens serialised under `acquire_trial_cap_lock`.
+        """
+        conditions = (
+            TrialClaimModel.plan_id == plan_id,
+            TrialClaimModel.branch_id == branch_id,
+            TrialClaimModel.claimed_at >= start,
+            TrialClaimModel.claimed_at < end,
+        )
+        if lock:
+            rows = self._session.execute(
+                select(TrialClaimModel.id)
+                .where(*conditions)
+                .with_for_update()
+            ).all()
+            return len(rows)
+        return int(
+            self._session.execute(
+                select(func.count())
+                .select_from(TrialClaimModel)
+                .where(*conditions)
+            ).scalar_one()
+        )
+
+    def trial_claims_by_plan(
+        self,
+        *,
+        plan_ids: Sequence[int],
+        start: datetime,
+        end: datetime,
+    ) -> dict[tuple[int, int], int]:
+        ids = [int(plan_id) for plan_id in plan_ids]
+        if not ids:
+            return {}
+        rows = self._session.execute(
+            select(
+                TrialClaimModel.plan_id,
+                TrialClaimModel.branch_id,
+                func.count(),
+            )
+            .where(
+                TrialClaimModel.plan_id.in_(ids),
+                TrialClaimModel.claimed_at >= start,
+                TrialClaimModel.claimed_at < end,
+            )
+            .group_by(TrialClaimModel.plan_id, TrialClaimModel.branch_id)
+        ).all()
+        return {
+            (int(plan_id), int(branch_id)): int(count)
+            for plan_id, branch_id, count in rows
+        }
+
+    # ---------------------------------------------- trial cap advisory lock --
+    @staticmethod
+    def _trial_lock_name(*, plan_id: int, branch_id: int, day: str) -> str:
+        # MySQL GET_LOCK names are limited to 64 characters.
+        return f"trial-cap:{int(plan_id)}:{int(branch_id)}:{day}"[:64]
+
+    def acquire_trial_cap_lock(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        day: str,
+        timeout_seconds: int = 10,
+    ) -> bool:
+        name = self._trial_lock_name(
+            plan_id=plan_id, branch_id=branch_id, day=day
+        )
+        acquired = self._session.execute(
+            text("SELECT GET_LOCK(:name, :timeout)"),
+            {"name": name, "timeout": max(0, int(timeout_seconds))},
+        ).scalar_one()
+        return int(acquired or 0) == 1
+
+    def release_trial_cap_lock(
+        self, *, plan_id: int, branch_id: int, day: str
+    ) -> None:
+        name = self._trial_lock_name(
+            plan_id=plan_id, branch_id=branch_id, day=day
+        )
+        try:
+            self._session.execute(
+                text("SELECT RELEASE_LOCK(:name)"), {"name": name}
+            )
+        except Exception:  # noqa: BLE001 - the connection close frees it anyway
+            logger.warning("Could not release the trial cap lock %s", name)
 
     def find_resumable_trial_voucher(
         self,

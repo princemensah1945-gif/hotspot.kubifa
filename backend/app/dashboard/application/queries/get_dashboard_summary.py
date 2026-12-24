@@ -9,7 +9,7 @@ not hidden behind the summary cache.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Callable
 
 from app.dashboard.application.cache import (
@@ -25,7 +25,6 @@ from app.dashboard.domain.value_objects.dashboard_metrics import (
     TimeWindow,
     local_day_window,
 )
-from app.shared.clock import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +36,19 @@ class GetDashboardSummaryHandler:
         repository: DashboardRepository,
         live_sessions: Callable[[], SessionMetrics],
         timezone: str,
-        voucher_revenue: Callable[[datetime, datetime], int] | None = None,
     ) -> None:
         self._repository = repository
         self._live_sessions = live_sessions
         self._timezone = timezone
-        self._voucher_revenue = voucher_revenue
 
     def handle(self) -> DashboardSummaryDTO:
         window = local_day_window(self._timezone, days=1)
 
         counters = read_summary_counters()
         if counters is None:
+            # One figure for the card: payments + MANUAL voucher sales from
+            # the repository, cached as a whole so the TTL never mixes a stale
+            # MoMo sum with a live voucher sum.
             revenue_minor = self._repository.revenue_today(
                 start=window.start_utc, end=window.end_utc
             )
@@ -64,10 +64,8 @@ class GetDashboardSummaryHandler:
         active_devices, total_devices = self._repository.device_counts()
         critical_alerts, warning_alerts = self._repository.active_alert_counts()
         max_capacity = self._repository.max_capacity()
-        free_trial_cap, free_trial_claims = self._free_trial_stats()
+        free_trial_cap, free_trial_claims = self._free_trial_stats(window)
         live = self._load_live_sessions()
-        # Voucher redemptions are money too; the Finance ledger is the source.
-        voucher_minor = self._voucher_revenue_minor(window)
 
         alert_word = "alert" if critical_alerts == 1 else "alerts"
         if critical_alerts > 0:
@@ -85,7 +83,7 @@ class GetDashboardSummaryHandler:
             )
 
         return DashboardSummaryDTO(
-            revenue_today=round((revenue_minor + voucher_minor) / 100, 2),
+            revenue_today=round(revenue_minor / 100, 2),
             # "Active Sessions" is the live hotspot population (users logged in
             # on the routers), not the count of ACTIVE devices: a reachable
             # router with an empty `/ip/hotspot/active` table must read 0.
@@ -109,22 +107,14 @@ class GetDashboardSummaryHandler:
             logger.exception("Could not read live sessions for the dashboard")
             return SessionMetrics.empty()
 
-    def _free_trial_stats(self) -> tuple[int, int]:
-        """Global daily cap and rolling-24h claims, straight from the DB."""
+    def _free_trial_stats(self, window: TimeWindow) -> tuple[int, int]:
+        """Daily cap and claims for the local calendar day (same buckets as
+        the claim endpoint enforces)."""
         try:
             return self._repository.free_trial_stats(
-                since=utcnow() - timedelta(days=1)
+                start=window.start_utc, end=window.end_utc
             )
         except Exception:  # noqa: BLE001 - the card must still render
             logger.exception("Could not read free-trial metrics for the dashboard")
             return 0, 0
-
-    def _voucher_revenue_minor(self, window: TimeWindow) -> int:
-        if self._voucher_revenue is None:
-            return 0
-        try:
-            return self._voucher_revenue(window.start_utc, window.end_utc)
-        except Exception:  # noqa: BLE001 - the card must still render
-            logger.exception("Could not read voucher revenue for the dashboard")
-            return 0
 

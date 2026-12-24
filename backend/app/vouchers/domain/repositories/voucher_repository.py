@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -101,6 +102,53 @@ class VoucherRepository(Protocol):
     def count_trial_claims_since(
         self, *, plan_id: int, branch_id: int, since: datetime
     ) -> int:
+        ...
+
+    def count_trial_claims_between(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        start: datetime,
+        end: datetime,
+        lock: bool = False,
+    ) -> int:
+        """Claims of one ``(plan, branch)`` bucket inside ``[start, end)``.
+
+        `lock=True` issues a locking read (`SELECT ... FOR UPDATE`) so the
+        count is a *current* read: inside the claim lock it always sees the
+        claim a concurrent request committed a moment ago.
+        """
+        ...
+
+    def trial_claims_by_plan(
+        self,
+        *,
+        plan_ids: Sequence[int],
+        start: datetime,
+        end: datetime,
+    ) -> dict[tuple[int, int], int]:
+        """Claims per ``(plan_id, branch_id)`` bucket inside ``[start, end)``."""
+        ...
+
+    def acquire_trial_cap_lock(
+        self,
+        *,
+        plan_id: int,
+        branch_id: int,
+        day: str,
+        timeout_seconds: int = 10,
+    ) -> bool:
+        """Take the per ``(plan, branch, local day)`` claim lock.
+
+        Returns False when another request still holds it after the timeout.
+        """
+        ...
+
+    def release_trial_cap_lock(
+        self, *, plan_id: int, branch_id: int, day: str
+    ) -> None:
+        """Release the claim lock taken by `acquire_trial_cap_lock`."""
         ...
 
     def find_resumable_trial_voucher(

@@ -48,15 +48,111 @@ class SqlAlchemyDashboardRepository:
 
     # --------------------------------------------------------------- summary --
     def revenue_today(self, *, start: datetime, end: datetime) -> int:
+        """Money for the Revenue Today card: payments + MANUAL vouchers.
+
+        Delegates to `revenue_by_branch`, so the KPI always equals the sum of
+        the Branch Quick View rows plus the unattributed remainder.
+        """
+        by_branch, unattributed = self.revenue_by_branch(start=start, end=end)
+        return sum(by_branch.values()) + unattributed
+
+    def revenue_by_branch(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[dict[int, int], int]:
+        """Revenue per branch in the window plus the unattributed remainder.
+
+        Two sources, the same rule the Finance ledger uses:
+
+        * **Payments** - `transactions` with `status='SUCCESS'`, attributed to
+          a branch through `plans.branch_id`.
+        * **Voucher sales** - `voucher_transactions` with
+          `result='SUCCESS' AND channel='MANUAL'` (codes typed into the
+          portal). Online purchases are already in `transactions` and are
+          never added a second time.
+
+        Money that cannot be tied to a branch (`transactions.plan_id IS NULL`,
+        a plan without a branch, or a voucher row with `branch_id IS NULL`) is
+        returned as the second tuple item, so callers can reconcile exactly.
+        """
+        payments, payments_unattributed = self._payment_revenue_by_branch(
+            start=start, end=end
+        )
+        vouchers, vouchers_unattributed = self._voucher_revenue_by_branch(
+            start=start, end=end
+        )
+        combined = dict(payments)
+        for branch_id, amount in vouchers.items():
+            combined[branch_id] = combined.get(branch_id, 0) + amount
+        return combined, payments_unattributed + vouchers_unattributed
+
+    def _payment_revenue_by_branch(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[dict[int, int], int]:
+        events = self._payment_events(start=start, end=end).subquery()
+        rows = self._session.execute(
+            select(
+                BranchModel.id.label("branch_id"),
+                func.coalesce(
+                    func.sum(events.c.amount_minor), 0
+                ).label("amount_minor"),
+            )
+            .select_from(
+                events.outerjoin(PlanModel, PlanModel.id == events.c.plan_id)
+                .outerjoin(BranchModel, BranchModel.id == PlanModel.branch_id)
+            )
+            .group_by(BranchModel.id)
+        ).all()
+        return _split_by_branch(rows)
+
+    def _voucher_revenue_by_branch(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[dict[int, int], int]:
+        events = self._voucher_events(start=start, end=end).subquery()
+        rows = self._session.execute(
+            select(
+                BranchModel.id.label("branch_id"),
+                func.coalesce(
+                    func.sum(events.c.amount_minor), 0
+                ).label("amount_minor"),
+            )
+            .select_from(
+                events.outerjoin(
+                    BranchModel, BranchModel.id == events.c.branch_id
+                )
+            )
+            .group_by(BranchModel.id)
+        ).all()
+        return _split_by_branch(rows)
+
+    def _payment_events(self, *, start: datetime, end: datetime):
+        """SUCCESS payments in the window - the shared revenue source."""
         occurred = _occurred_at()
-        statement = select(
-            func.coalesce(func.sum(TransactionModel.amount_minor), 0)
+        return select(
+            occurred.label("occurred_at"),
+            TransactionModel.amount_minor.label("amount_minor"),
+            TransactionModel.plan_id.label("plan_id"),
         ).where(
             TransactionModel.status == _SUCCESS,
+            # GHS 0 rows (free-trial charges) are never revenue.
+            TransactionModel.amount_minor > 0,
             occurred >= start,
             occurred < end,
         )
-        return int(self._session.execute(statement).scalar_one())
+
+    def _voucher_events(self, *, start: datetime, end: datetime):
+        """SUCCESS MANUAL voucher sales in the window - shared revenue source."""
+        return select(
+            VoucherTransactionModel.occurred_at.label("occurred_at"),
+            VoucherTransactionModel.amount_minor.label("amount_minor"),
+            VoucherTransactionModel.branch_id.label("branch_id"),
+        ).where(
+            VoucherTransactionModel.result == _SUCCESS,
+            VoucherTransactionModel.channel == "MANUAL",
+            # A typed-in free-trial code is GHS 0: activity, not revenue.
+            VoucherTransactionModel.amount_minor > 0,
+            VoucherTransactionModel.occurred_at >= start,
+            VoucherTransactionModel.occurred_at < end,
+        )
 
     def new_users_today(self, *, start: datetime, end: datetime) -> int:
         statement = select(
@@ -83,24 +179,51 @@ class SqlAlchemyDashboardRepository:
         statement = select(func.coalesce(func.sum(DeviceModel.capacity), 0))
         return int(self._session.execute(statement).scalar_one())
 
-    def free_trial_stats(self, *, since: datetime) -> tuple[int, int]:
-        cap = int(
-            self._session.execute(
-                select(func.coalesce(func.sum(PlanModel.trial_daily_cap), 0)).where(
-                    PlanModel.plan_type == "FREE_TRIAL",
-                    PlanModel.is_active.is_(True),
-                )
-            ).scalar_one()
-            or 0
-        )
-        claims = int(
-            self._session.execute(
-                select(func.count())
-                .select_from(TrialClaimModel)
-                .where(TrialClaimModel.claimed_at >= since)
-            ).scalar_one()
-            or 0
-        )
+    def free_trial_stats(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[int, int]:
+        """Daily free-trial cap and today's claims, bucketed like enforcement.
+
+        Enforcement counts claims per ``(plan_id, branch_id)`` inside the local
+        calendar day (`local_day_window(APP_TIMEZONE)`), so the card sums those
+        same buckets over the active FREE_TRIAL plans instead of counting every
+        claim row globally: `cap` is the sum of `trial_daily_cap`, `claims` is
+        today's claims in those buckets.
+        """
+        plans = self._session.execute(
+            select(
+                PlanModel.id,
+                PlanModel.branch_id,
+                PlanModel.trial_daily_cap,
+            ).where(
+                PlanModel.plan_type == "FREE_TRIAL",
+                PlanModel.is_active.is_(True),
+            )
+        ).all()
+        if not plans:
+            return 0, 0
+        rows = self._session.execute(
+            select(
+                TrialClaimModel.plan_id,
+                TrialClaimModel.branch_id,
+                func.count(),
+            )
+            .where(
+                TrialClaimModel.plan_id.in_([int(plan.id) for plan in plans]),
+                TrialClaimModel.claimed_at >= start,
+                TrialClaimModel.claimed_at < end,
+            )
+            .group_by(TrialClaimModel.plan_id, TrialClaimModel.branch_id)
+        ).all()
+        claims_by_bucket = {
+            (int(plan_id), int(branch_id)): int(count)
+            for plan_id, branch_id, count in rows
+        }
+        cap = 0
+        claims = 0
+        for plan in plans:
+            cap += int(plan.trial_daily_cap or 0)
+            claims += claims_by_bucket.get((int(plan.id), int(plan.branch_id)), 0)
         return cap, claims
 
     def active_alert_counts(self) -> tuple[int, int]:
@@ -118,31 +241,28 @@ class SqlAlchemyDashboardRepository:
     ) -> list[RevenueTrendRow]:
         """Money per local day - MoMo payments plus MANUAL voucher sales.
 
-        Uses the same rule as the Revenue Today card, so the chart can never be
-        flat while a voucher card shows money.
+        Reuses the two revenue sources (`_payment_events`, `_voucher_events`),
+        so the chart, the Revenue Today card and the Branch Quick View follow
+        one rule: paid transactions + MANUAL redemptions, no duplicate online
+        voucher payments and no GHS 0 free trials.
         """
-        tx_occurred = _occurred_at()
-        tx_day = func.date(func.convert_tz(tx_occurred, "+00:00", tz_offset))
+        payment_events = self._payment_events(start=start, end=end).subquery()
+        voucher_events = self._voucher_events(start=start, end=end).subquery()
+
+        payment_day = func.date(
+            func.convert_tz(payment_events.c.occurred_at, "+00:00", tz_offset)
+        )
         payments = select(
-            tx_day.label("day"),
-            TransactionModel.amount_minor.label("amount_minor"),
-        ).where(
-            TransactionModel.status == _SUCCESS,
-            tx_occurred >= start,
-            tx_occurred < end,
+            payment_day.label("day"),
+            payment_events.c.amount_minor.label("amount_minor"),
         )
 
         voucher_day = func.date(
-            func.convert_tz(VoucherTransactionModel.occurred_at, "+00:00", tz_offset)
+            func.convert_tz(voucher_events.c.occurred_at, "+00:00", tz_offset)
         )
         redemptions = select(
             voucher_day.label("day"),
-            VoucherTransactionModel.amount_minor.label("amount_minor"),
-        ).where(
-            VoucherTransactionModel.result == _SUCCESS,
-            VoucherTransactionModel.channel == "MANUAL",
-            VoucherTransactionModel.occurred_at >= start,
-            VoucherTransactionModel.occurred_at < end,
+            voucher_events.c.amount_minor.label("amount_minor"),
         )
 
         combined = payments.union_all(redemptions).subquery()
@@ -264,24 +384,7 @@ class SqlAlchemyDashboardRepository:
     def branch_quick_view(
         self, *, start: datetime, end: datetime, limit: int
     ) -> list[BranchQuickViewRow]:
-        occurred = _occurred_at()
-        revenue_subquery = (
-            select(
-                PlanModel.branch_id.label("branch_id"),
-                func.coalesce(func.sum(TransactionModel.amount_minor), 0).label(
-                    "amount_minor"
-                ),
-            )
-            .select_from(TransactionModel)
-            .join(PlanModel, PlanModel.id == TransactionModel.plan_id)
-            .where(
-                TransactionModel.status == _SUCCESS,
-                occurred >= start,
-                occurred < end,
-            )
-            .group_by(PlanModel.branch_id)
-            .subquery()
-        )
+        revenue_by_branch = self.revenue_by_branch(start=start, end=end)[0]
         alerts_subquery = (
             select(
                 AlertModel.branch_id.label("branch_id"),
@@ -339,27 +442,17 @@ class SqlAlchemyDashboardRepository:
                     radius_status_scalar, _RADIUS_UNKNOWN
                 ).label("radius_status"),
                 func.coalesce(
-                    revenue_subquery.c.amount_minor, 0
-                ).label("revenue_minor"),
-                func.coalesce(
                     alerts_subquery.c.alerts_count, 0
                 ).label("alerts_count"),
             )
             .select_from(BranchModel)
-            .outerjoin(
-                revenue_subquery, revenue_subquery.c.branch_id == BranchModel.id
-            )
             .outerjoin(
                 alerts_subquery, alerts_subquery.c.branch_id == BranchModel.id
             )
             .outerjoin(
                 device_subquery, device_subquery.c.branch_id == BranchModel.id
             )
-            .order_by(
-                func.coalesce(revenue_subquery.c.amount_minor, 0).desc(),
-                BranchModel.name.asc(),
-            )
-            .limit(max(1, limit))
+            .order_by(BranchModel.name.asc())
         )
         rows = self._session.execute(statement).all()
         items: list[BranchQuickViewRow] = []
@@ -374,15 +467,39 @@ class SqlAlchemyDashboardRepository:
                     device_ip=row.device_ip,
                     device_status=device_status,
                     radius_status=radius_status,
-                    revenue_minor=int(row.revenue_minor or 0),
+                    revenue_minor=revenue_by_branch.get(int(row.branch_id), 0),
                     alerts_count=int(row.alerts_count or 0),
                 )
             )
-        return items
+        # Highest revenue first, name as the tie breaker (rows are few).
+        items.sort(key=lambda item: (-item.revenue_minor, item.branch_name))
+        return items[: max(1, limit)]
 
 
 def _occurred_at():
     return func.coalesce(TransactionModel.paid_at, TransactionModel.created_at)
+
+
+def _split_by_branch(rows) -> tuple[dict[int, int], int]:
+    """Fold `(branch_id, amount_minor)` rows into per-branch totals.
+
+    Rows without a branch id (`None`) accumulate into the unattributed total
+    instead of being dropped, so `sum(per-branch) + unattributed` always equals
+    the revenue of the window.
+    """
+    by_branch: dict[int, int] = {}
+    unattributed = 0
+    for row in rows:
+        amount = int(row.amount_minor or 0)
+        if amount == 0:
+            continue
+        if row.branch_id is None:
+            # No plan / plan without a branch / voucher of a deleted branch.
+            unattributed += amount
+            continue
+        branch_id = int(row.branch_id)
+        by_branch[branch_id] = by_branch.get(branch_id, 0) + amount
+    return by_branch, unattributed
 
 
 def _as_date(value: object) -> date:

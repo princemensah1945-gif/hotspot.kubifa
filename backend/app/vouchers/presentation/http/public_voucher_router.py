@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -23,6 +24,9 @@ from app.admin.controller import get_rate_limiter
 from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
+from app.dashboard.domain.value_objects.dashboard_metrics import (
+    local_day_window,
+)
 from app.devices.presentation.http.infrastructure_router import (
     get_adapter_factory,
     get_device_repository,
@@ -496,6 +500,59 @@ def _context_branch_id(context: dict) -> int:
     return branch_id
 
 
+def _enforce_trial_cap(
+    vouchers: VoucherRepository, *, plan, window
+) -> None:
+    """Raise 429 when today's claims for this (plan, branch) hit the cap.
+
+    Called inside `_trial_cap_guard`, with `lock=True` on the count so the
+    read is a current read (it waits for, then sees, a claim committed by the
+    request that held the lock before us).
+    """
+    cap = int(getattr(plan, "trial_daily_cap", 0) or 0)
+    if cap <= 0:
+        return
+    claimed = vouchers.count_trial_claims_between(
+        plan_id=plan.id,
+        branch_id=plan.branch_id,
+        start=window.start_utc,
+        end=window.end_utc,
+        lock=True,
+    )
+    if claimed >= cap:
+        raise TrialDailyCapReached()
+
+
+@contextmanager
+def _trial_cap_guard(
+    vouchers: VoucherRepository,
+    *,
+    plan_id: int,
+    branch_id: int,
+    day: str,
+) -> Iterator[None]:
+    """Serialise free-trial claims of one (plan, branch, local day) bucket.
+
+    MySQL advisory lock: two customers claiming the last vouchers at the same
+    moment can not both pass the cap check - the second one waits here and then
+    reads the claim the first one committed (the count inside this block uses a
+    locking read, so it sees the fresh row even in REPEATABLE READ).
+    """
+    if not vouchers.acquire_trial_cap_lock(
+        plan_id=plan_id, branch_id=branch_id, day=day
+    ):
+        raise VoucherError(
+            "A free-trial claim for this hotspot is already in progress. "
+            "Please try again."
+        )
+    try:
+        yield
+    finally:
+        vouchers.release_trial_cap_lock(
+            plan_id=plan_id, branch_id=branch_id, day=day
+        )
+
+
 @router.post(
     "/portal/context",
     response_model=PortalContextResponse,
@@ -638,47 +695,58 @@ def purchase(
                 expires_at=existing.expires_at,
                 handoff_token=handoff_token,
             )
-        if plan.trial_daily_cap and plan.trial_daily_cap > 0:
-            claimed = vouchers.count_trial_claims_since(
+        # The daily cap is a *local calendar day* (APP_TIMEZONE), so it resets
+        # at local midnight instead of rolling 24h from the last claim.
+        window = local_day_window(get_settings().app_timezone, days=1)
+        cap = int(plan.trial_daily_cap or 0)
+        cap_guard = (
+            _trial_cap_guard(
+                vouchers,
                 plan_id=plan.id,
                 branch_id=plan.branch_id,
-                since=utcnow() - timedelta(days=1),
+                day=window.local_dates[-1].isoformat(),
             )
-            if claimed >= plan.trial_daily_cap:
-                raise TrialDailyCapReached()
-        # Reuse the on-demand voucher minting used by paid plans: a verified
-        # free-trial claim must never be rejected just because no trial batch
-        # was pre-generated. The mint labels it "Free trial - <date>" (not
-        # "Online sale") because the plan type is FREE_TRIAL. Phone
-        # verification, identity and daily cap were checked above, so only a
-        # genuinely eligible claim reaches this mint.
-        mint = GenerateSaleVoucherHandler(plans=plans, vouchers=vouchers)
-        mint.ensure_stock(plan.id)
-        reference = f"TRIAL-{uuid4().hex[:16].upper()}"
-        try:
-            voucher = redemption.redeem_available(
-                plan_id=plan.id, mac=mac, phone=phone
-            )
-        except NoVoucherAvailable:
-            # Another claim drained the last UNUSED voucher between the stock
-            # check and the claim; mint one more so this verified claim wins.
-            mint.mint_one(plan.id)
-            voucher = redemption.redeem_available(
-                plan_id=plan.id, mac=mac, phone=phone
-            )
-        record_attempt(
-            activity,
-            code=voucher.code.value,
-            channel=CHANNEL_ONLINE,
-            result=RESULT_SUCCESS,
-            mac_address=mac.value,
-            voucher_id=voucher.id,
-            branch_id=voucher.branch_id,
-            plan_id=plan.id,
-            plan=plan,
-            payment_ref=reference,
-            amount_minor=0,
+            if cap > 0
+            else nullcontext()
         )
+        with cap_guard:
+            if cap > 0:
+                _enforce_trial_cap(vouchers, plan=plan, window=window)
+            # Reuse the on-demand voucher minting used by paid plans: a
+            # verified free-trial claim must never be rejected just because no
+            # trial batch was pre-generated. The mint labels it
+            # "Free trial - <date>" (not "Online sale") because the plan type
+            # is FREE_TRIAL. Phone verification, identity and daily cap were
+            # checked above, so only a genuinely eligible claim reaches this
+            # mint.
+            mint = GenerateSaleVoucherHandler(plans=plans, vouchers=vouchers)
+            mint.ensure_stock(plan.id)
+            reference = f"TRIAL-{uuid4().hex[:16].upper()}"
+            try:
+                voucher = redemption.redeem_available(
+                    plan_id=plan.id, mac=mac, phone=phone
+                )
+            except NoVoucherAvailable:
+                # Another claim drained the last UNUSED voucher between the
+                # stock check and the claim; mint one more so this verified
+                # claim wins.
+                mint.mint_one(plan.id)
+                voucher = redemption.redeem_available(
+                    plan_id=plan.id, mac=mac, phone=phone
+                )
+            record_attempt(
+                activity,
+                code=voucher.code.value,
+                channel=CHANNEL_ONLINE,
+                result=RESULT_SUCCESS,
+                mac_address=mac.value,
+                voucher_id=voucher.id,
+                branch_id=voucher.branch_id,
+                plan_id=plan.id,
+                plan=plan,
+                payment_ref=reference,
+                amount_minor=0,
+            )
         handoff_token = _issue_portal_session(
             response=response,
             vouchers=vouchers,

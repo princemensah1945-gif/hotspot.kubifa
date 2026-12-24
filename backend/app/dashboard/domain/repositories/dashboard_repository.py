@@ -38,7 +38,15 @@ class BranchQuickViewRow:
 
 
 class DashboardRepository(Protocol):
-    def revenue_today(self, *, start: datetime, end: datetime) -> int: ...
+    def revenue_today(self, *, start: datetime, end: datetime) -> int:
+        """Payments + MANUAL voucher sales in the window (the KPI)."""
+        ...
+
+    def revenue_by_branch(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[dict[int, int], int]:
+        """Revenue per branch plus the unattributed remainder for the window."""
+        ...
 
     def new_users_today(self, *, start: datetime, end: datetime) -> int: ...
 
@@ -48,8 +56,14 @@ class DashboardRepository(Protocol):
 
     def max_capacity(self) -> int: ...
 
-    def free_trial_stats(self, *, since: datetime) -> tuple[int, int]:
-        """Return ``(daily_cap, claims)`` globally for active free trials."""
+    def free_trial_stats(
+        self, *, start: datetime, end: datetime
+    ) -> tuple[int, int]:
+        """Return ``(daily_cap, claims)`` for the local calendar-day window.
+
+        Both values are aggregated over the same ``(plan_id, branch_id)``
+        buckets the claim endpoint enforces.
+        """
         ...
 
     def active_alert_counts(self) -> tuple[int, int]:
