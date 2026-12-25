@@ -6,7 +6,9 @@ an attacker cannot race two parallel login requests past the limit.
 
 Failure policy: if Redis is unreachable the limiter fails **open** (logs a
 warning and allows the request) so an infrastructure hiccup cannot lock every
-administrator out. `/health` still reports Redis as down.
+administrator out. Callers that must not lose brute-force protection (the
+public voucher redeem endpoint) pass `fail_closed=True` and receive a
+`degraded` result instead. `/health` still reports Redis as down.
 """
 
 from __future__ import annotations
@@ -166,6 +168,21 @@ class RateLimitResult:
     allowed: bool
     remaining: int
     retry_after: int
+    #: True when Redis was unreachable and the decision was a fallback.
+    degraded: bool = False
+
+
+class RateLimiterUnavailable(AppError):
+    """Redis is down and this endpoint must fail closed instead of open."""
+
+    code = "rate_limiter_unavailable"
+    http_status = 503
+    default_message = (
+        "Activation is temporarily unavailable. Please try again shortly."
+    )
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message, headers={"Retry-After": "30"})
 
 
 class RateLimitExceeded(AppError):
@@ -202,7 +219,11 @@ class RateLimiter(Protocol):
     """Port: count one event against every key under a single policy."""
 
     def consume(
-        self, keys: Sequence[str], *, policy: RateLimitPolicy
+        self,
+        keys: Sequence[str],
+        *,
+        policy: RateLimitPolicy,
+        fail_closed: bool = False,
     ) -> RateLimitResult: ...
 
     def reset(self, keys: Sequence[str]) -> None: ...
@@ -257,7 +278,11 @@ class RedisRateLimiter:
         self._script = client.register_script(_SLIDING_WINDOW_SCRIPT)
 
     def consume(
-        self, keys: Sequence[str], *, policy: RateLimitPolicy
+        self,
+        keys: Sequence[str],
+        *,
+        policy: RateLimitPolicy,
+        fail_closed: bool = False,
     ) -> RateLimitResult:
         if policy.limit <= 0 or policy.window_seconds <= 0:
             raise ValueError("Rate limit policy must be positive.")
@@ -270,9 +295,20 @@ class RedisRateLimiter:
                 args=[f"{now:.6f}", policy.window_seconds, policy.limit, unique_member],
             )
         except redis.RedisError:
+            if fail_closed:
+                logger.error("Rate limiter unavailable - failing closed", exc_info=True)
+                return RateLimitResult(
+                    allowed=False,
+                    remaining=0,
+                    retry_after=max(1, int(policy.window_seconds)),
+                    degraded=True,
+                )
             logger.warning("Rate limiter unavailable - failing open", exc_info=True)
             return RateLimitResult(
-                allowed=True, remaining=policy.limit, retry_after=0
+                allowed=True,
+                remaining=policy.limit,
+                retry_after=0,
+                degraded=True,
             )
 
         return RateLimitResult(

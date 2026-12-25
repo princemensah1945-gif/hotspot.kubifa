@@ -28,6 +28,12 @@ x-app-environment: &app-environment
   ALERT_HTML_INTERVAL_SECONDS: ${ALERT_HTML_INTERVAL_SECONDS:-900}
   # Nightly purge deletes CLOSED incidents older than this many days (0 = off).
   ALERT_LOG_RETENTION_DAYS: ${ALERT_LOG_RETENTION_DAYS:-30}
+  # Expired-voucher retention: nightly purge deletes EXPIRED vouchers older
+  # than this many days (0 = off). VOID defaults to 0 (kept forever).
+  VOUCHER_EXPIRED_RETENTION_DAYS: ${VOUCHER_EXPIRED_RETENTION_DAYS:-30}
+  VOUCHER_PURGE_BATCH_SIZE: ${VOUCHER_PURGE_BATCH_SIZE:-1000}
+  VOUCHER_PURGE_MAX_BATCHES: ${VOUCHER_PURGE_MAX_BATCHES:-50}
+  VOUCHER_VOID_RETENTION_DAYS: ${VOUCHER_VOID_RETENTION_DAYS:-0}
   # Mount point of every API router (admin auth included).
   API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
   DB_HOST: mysql

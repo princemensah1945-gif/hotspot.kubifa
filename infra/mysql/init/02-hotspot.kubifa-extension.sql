@@ -86,6 +86,11 @@ CREATE TABLE IF NOT EXISTS branches (
   max_clients INT          DEFAULT NULL,
   upload_capacity_mbps   INT DEFAULT NULL,
   download_capacity_mbps INT DEFAULT NULL,
+  -- Per-branch PCQ queue types (0 = no per-user PCQ cap).
+  pcq_download_rate      INT NOT NULL DEFAULT 0,
+  pcq_upload_rate        INT NOT NULL DEFAULT 0,
+  -- Total PCQ buffer in KiB (50 KiB per expected concurrent user).
+  pcq_total_limit_kib    INT NOT NULL DEFAULT 15000,
   device_status ENUM('ACTIVE','INACTIVE','UNREACHABLE','UNKNOWN') NOT NULL DEFAULT 'UNKNOWN',
   is_active   TINYINT(1)   NOT NULL DEFAULT 1,
   created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -328,6 +333,8 @@ CREATE TABLE IF NOT EXISTS vouchers (
   radius_password_encrypted VARCHAR(512) DEFAULT NULL,
   trial_expires_at    DATETIME    DEFAULT NULL,
   deactivated_at      DATETIME    DEFAULT NULL,
+  -- When the voucher became terminally EXPIRED; retention ages on this.
+  expired_at          DATETIME    DEFAULT NULL,
   after_trial_policy  VARCHAR(16) DEFAULT NULL,
   expiry_days         INT         NOT NULL DEFAULT 30,
   created_at          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -339,6 +346,7 @@ CREATE TABLE IF NOT EXISTS vouchers (
   KEY ix_vouchers_branch_id_status (branch_id, status),
   KEY ix_vouchers_plan_id_status (plan_id, status),
   KEY ix_vouchers_status_locked_at (status, locked_at),
+  KEY ix_vouchers_status_expired_at (status, expired_at),
   KEY ix_vouchers_mac_address (mac_address),
   CONSTRAINT fk_vouchers_branch_id_branches
     FOREIGN KEY (branch_id) REFERENCES branches (id)

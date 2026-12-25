@@ -19,6 +19,9 @@ class BranchDTO:
     max_clients: int | None
     upload_capacity_mbps: int | None
     download_capacity_mbps: int | None
+    pcq_download_rate: int
+    pcq_upload_rate: int
+    pcq_total_limit_kib: int
     device_status: str
     is_active: bool
     created_at: datetime | None
@@ -45,6 +48,9 @@ class BranchDTO:
             max_clients=branch.max_clients,
             upload_capacity_mbps=branch.upload_capacity_mbps,
             download_capacity_mbps=branch.download_capacity_mbps,
+            pcq_download_rate=branch.pcq_download_rate,
+            pcq_upload_rate=branch.pcq_upload_rate,
+            pcq_total_limit_kib=branch.pcq_total_limit_kib,
             device_status=branch.device_status,
             is_active=branch.is_active,
             created_at=branch.created_at,

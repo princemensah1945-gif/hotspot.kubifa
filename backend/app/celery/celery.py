@@ -89,11 +89,18 @@ celery.conf.update(
             "task": "vpn.check_health",
             "schedule": float(settings.vpn_health_interval_seconds),
         },
-        # Trim the Incident Log once a day (03:15 UTC) using
+        # Trim the Incident Log once a day (00:01 UTC) using
         # ALERT_LOG_RETENTION_DAYS; closed rows older than the window go.
         "purge-incident-log": {
             "task": "alerts.purge_incident_log",
-            "schedule": crontab(hour=3, minute=15),
+            "schedule": crontab(hour=0, minute=1),
+        },
+        # Expired Voucher retention: delete terminally EXPIRED vouchers older
+        # than VOUCHER_EXPIRED_RETENTION_DAYS (plus stale handoff/OTP rows and
+        # orphan RADIUS identities) once a day at 00:01 UTC.
+        "purge-expired-vouchers": {
+            "task": "vouchers.purge_expired",
+            "schedule": crontab(hour=0, minute=1),
         },
         # Fair Usage Policy: watch radacct usage for unlimited plans and
         # throttle crossed sessions via CoA-Request.
@@ -115,7 +122,7 @@ celery.conf.update(
         # any session whose remaining time is exhausted.
         "enforce-entitlements": {
             "task": "vouchers.enforce_entitlements",
-            "schedule": 15.0,
+            "schedule": float(settings.entitlement_sweep_interval_seconds),
         },
     },
 )

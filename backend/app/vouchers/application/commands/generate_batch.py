@@ -112,12 +112,18 @@ class GenerateBatchHandler:
 
     def _unique_codes(self, quantity: int) -> list[VoucherCode]:
         # The full short code is unique; RADIUS credentials are separate.
+        # `voucher_transactions` is never purged, so a code that was ever
+        # redeemed (even if its voucher row was deleted by retention) is never
+        # reissued.
         codes: dict[str, VoucherCode] = {}
+        seen_before = getattr(self._vouchers, "code_seen_before", None)
         while len(codes) < quantity:
             code = VoucherCode.generate()
             if code.value in codes:
                 continue
             if self._vouchers.hidden_username_exists(code.value):
+                continue
+            if callable(seen_before) and seen_before(code.value):
                 continue
             codes[code.value] = code
         return list(codes.values())

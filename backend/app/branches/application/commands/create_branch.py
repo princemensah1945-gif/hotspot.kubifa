@@ -17,6 +17,9 @@ class CreateBranchCommand:
     subnet: str | None = None
     upload_capacity_mbps: int | None = None
     download_capacity_mbps: int | None = None
+    pcq_download_rate: int = 0
+    pcq_upload_rate: int = 0
+    pcq_total_limit_kib: int = 15_000
     is_active: bool = True
 
 
@@ -35,6 +38,9 @@ class CreateBranchHandler:
             subnet=command.subnet,
             upload_capacity_mbps=command.upload_capacity_mbps,
             download_capacity_mbps=command.download_capacity_mbps,
+            pcq_download_rate=command.pcq_download_rate,
+            pcq_upload_rate=command.pcq_upload_rate,
+            pcq_total_limit_kib=command.pcq_total_limit_kib,
             is_active=command.is_active,
         )
         return BranchDTO.from_entity(self._repository.add(branch))

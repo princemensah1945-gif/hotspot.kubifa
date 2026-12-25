@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.alerts.domain.services.alert_service import AlertService
@@ -62,7 +62,12 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadReplyModel,
     RadUserGroupModel,
     TrialClaimModel,
+    TrialPhoneOtpModel,
+    VoucherHandoffTokenModel,
     VoucherModel,
+)
+from app.vouchers.infrastructure.persistence.sqlalchemy.voucher_repo import (
+    SqlAlchemyVoucherRepository,
 )
 
 logger = logging.getLogger(__name__)
@@ -358,6 +363,14 @@ def _update_radius_rate(
 _TRIAL_LOCK_KEY = "vouchers:expire-trials:lock"
 _TRIAL_LOCK_TTL_SECONDS = 120
 
+# CHARGE: after the trial's hard expiry the account is deactivated and a
+# PENDING charge transaction is raised. The voucher stays usable while the
+# charge settles, then becomes terminally EXPIRED once this window elapses.
+_CHARGE_WINDOW_SECONDS = 15 * 60
+# RUN_DOWN: after trial expiry auth is removed and the live session is capped
+# at 300 s; the voucher becomes terminally EXPIRED when that grace elapses.
+_RUN_DOWN_GRACE_SECONDS = 300
+
 
 @celery.task(name="vouchers.expire_trials", bind=True, max_retries=0)
 def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
@@ -370,6 +383,8 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
     try:
         sender = PyradCoaSender()
         now = utcnow()
+        charge_deadline = now - timedelta(seconds=_CHARGE_WINDOW_SECONDS)
+        run_down_deadline = now - timedelta(seconds=_RUN_DOWN_GRACE_SECONDS)
         with session_scope() as session:
             devices = SqlAlchemyDeviceRepository(session)
             binding = RouteroSTrialBinding(
@@ -385,7 +400,20 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                         VoucherModel.plan_type == "FREE_TRIAL",
                         VoucherModel.trial_expires_at.is_not(None),
                         VoucherModel.trial_expires_at <= now,
-                        VoucherModel.deactivated_at.is_(None),
+                        or_(
+                            # First handling of an expired trial.
+                            VoucherModel.deactivated_at.is_(None),
+                            # CHARGE window elapsed (charge did not settle).
+                            and_(
+                                VoucherModel.after_trial_policy == "CHARGE",
+                                VoucherModel.deactivated_at <= charge_deadline,
+                            ),
+                            # RUN_DOWN grace elapsed (session capped for 300 s).
+                            and_(
+                                VoucherModel.after_trial_policy == "RUN_DOWN",
+                                VoucherModel.deactivated_at <= run_down_deadline,
+                            ),
+                        ),
                     )
                 )
                 .scalars()
@@ -394,15 +422,17 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
             for model in vouchers:
                 policy = str(model.after_trial_policy or "CUT_OFF").upper()
                 username = model.radius_username or model.hidden_username
-                if policy == "CHARGE":
+                if policy == "CHARGE" and model.deactivated_at is None:
                     _charge_trial(session, model, now)
                     charged += 1
                     continue
-                if policy == "RUN_DOWN":
-                    _run_down_trial(session, model, username)
+                if policy == "RUN_DOWN" and model.deactivated_at is None:
+                    _run_down_trial(session, model, username, now=now)
                     run_down += 1
                     continue
 
+                # CUT_OFF, or a CHARGE/RUN_DOWN grace window that has elapsed:
+                # the voucher is terminal now - disconnect, strip, mark.
                 active_nas = _active_nas_ip(session, username)
                 device_ip = active_nas or _branch_device_ip(session, model.branch_id)
                 disconnected = sender.disconnect(
@@ -413,8 +443,7 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                     continue
 
                 _delete_radius_identity(session, username)
-                model.status = VoucherStatus.EXPIRED
-                model.deactivated_at = now
+                _mark_expired(model, now)
                 session.execute(
                     update(TrialClaimModel)
                     .where(TrialClaimModel.voucher_id == model.id)
@@ -474,8 +503,28 @@ def _delete_radius_identity(session: Session, username: str) -> None:
     )
 
 
-def _run_down_trial(session: Session, model: VoucherModel, username: str) -> None:
-    """Remove bypass auth and cap the remaining session, without deleting rows."""
+def _mark_expired(model: VoucherModel, now: datetime) -> None:
+    """Terminal EXPIRED marker; fills both audit timestamps exactly once."""
+    model.status = VoucherStatus.EXPIRED
+    if model.deactivated_at is None:
+        model.deactivated_at = now
+    if model.expired_at is None:
+        model.expired_at = now
+
+
+def _run_down_trial(
+    session: Session,
+    model: VoucherModel,
+    username: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Remove bypass auth and cap the remaining session, without deleting rows.
+
+    `deactivated_at` marks the start of the grace window so the next sweep
+    does not re-apply this every 30 s, and the voucher is expired once the
+    grace has elapsed.
+    """
     session.execute(
         delete(RadCheckModel).where(
             RadCheckModel.username == username,
@@ -488,8 +537,10 @@ def _run_down_trial(session: Session, model: VoucherModel, username: str) -> Non
             RadReplyModel.username == username,
             RadReplyModel.attribute == "Session-Timeout",
         )
-        .values(value=str(300))
+        .values(value=str(_RUN_DOWN_GRACE_SECONDS))
     )
+    if model.deactivated_at is None:
+        model.deactivated_at = now or utcnow()
 
 
 def _charge_trial(session: Session, model: VoucherModel, now) -> None:
@@ -578,7 +629,7 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                     failed += 1
                     continue
                 _delete_radius_identity(session, username)
-                model.status = VoucherStatus.EXPIRED
+                _mark_expired(model, now)
                 if model.mac_address:
                     binding.unbind(
                         branch_id=model.branch_id,
@@ -627,6 +678,24 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
         settings = get_settings()
         now = utcnow()
         with session_scope() as session:
+            # Repair any legacy EXPIRED rows missing the retention timestamp so
+            # the purge can age them on `expired_at` alone.
+            session.execute(
+                update(VoucherModel)
+                .where(
+                    VoucherModel.status == VoucherStatus.EXPIRED,
+                    VoucherModel.expired_at.is_(None),
+                )
+                .values(
+                    expired_at=func.coalesce(
+                        VoucherModel.deactivated_at,
+                        VoucherModel.expires_at,
+                        VoucherModel.used_at,
+                        VoucherModel.updated_at,
+                        now,
+                    )
+                )
+            )
             devices = SqlAlchemyDeviceRepository(session)
             binding = RouteroSTrialBinding(
                 devices=devices,
@@ -849,8 +918,7 @@ def _expire_voucher(
     """Terminally expire a voucher and strip every way back onto the router."""
     username = model.radius_username or model.hidden_username
     _delete_radius_identity(session, username)
-    model.status = VoucherStatus.EXPIRED
-    model.deactivated_at = now
+    _mark_expired(model, now)
     if model.plan_type == "FREE_TRIAL":
         session.execute(
             update(TrialClaimModel)
@@ -961,3 +1029,216 @@ def _remaining_seconds_for(
     if model.expires_at is not None:
         limits.append(max(0, int((model.expires_at - now).total_seconds())))
     return min(limits) if limits else None
+
+
+# ------------------------------------------------- expired-voucher purge ---
+_PURGE_LOCK_KEY = "vouchers:purge-expired:lock"
+_PURGE_LOCK_TTL_SECONDS = 600
+# Handoff tokens and trial OTPs are useless a day after they expire.
+_STALE_ARTIFACT_AGE = timedelta(days=1)
+
+
+@celery.task(name="vouchers.purge_expired", bind=True, max_retries=0)
+def purge_expired(
+    self,  # noqa: ANN001
+    dry_run: bool = False,
+    cutoff_days: int | None = None,
+) -> dict[str, Any]:
+    """Nightly retention purge for terminally EXPIRED vouchers.
+
+    * Ages on `vouchers.expired_at` (set once by the expiry sweeps).
+    * Never deletes `IN_USE` / `USED` / `UNUSED` / `LOCKED` rows, never a row
+      with an open `radacct` session, and never `trial_claims`,
+      `transactions`, `voucher_transactions`, `radacct` or `radpostauth`.
+    * `dry_run=True` reports the candidate counts without deleting anything.
+    * `cutoff_days` overrides `VOUCHER_EXPIRED_RETENTION_DAYS` for a manual
+      one-off run (`celery call vouchers.purge_expired --kwargs '{"cutoff_days": 7}'`).
+    """
+    settings = get_settings()
+    if cutoff_days is None:
+        days = int(settings.voucher_expired_retention_days)
+    else:
+        days = max(0, int(cutoff_days))
+    if cutoff_days is None and days <= 0:
+        logger.info("Expired-voucher purge disabled (retention days=0)")
+        return {
+            "days": 0,
+            "deleted": 0,
+            "batches": 0,
+            "dry_run": bool(dry_run),
+            "skipped": True,
+            "reason": "retention disabled",
+        }
+
+    redis = get_redis()
+    if not redis.set(_PURGE_LOCK_KEY, "1", nx=True, ex=_PURGE_LOCK_TTL_SECONDS):
+        return {"skipped": "previous expired-voucher purge still running"}
+
+    try:
+        now = utcnow()
+        cutoff = now - timedelta(days=days)
+        void_days = int(settings.voucher_void_retention_days)
+        void_cutoff = (
+            now - timedelta(days=void_days) if void_days > 0 else None
+        )
+        stale_before = now - _STALE_ARTIFACT_AGE
+
+        with session_scope() as session:
+            counts = SqlAlchemyVoucherRepository(session).purge_expired_before(
+                cutoff,
+                batch_size=int(settings.voucher_purge_batch_size),
+                max_batches=int(settings.voucher_purge_max_batches),
+                dry_run=bool(dry_run),
+                void_cutoff=void_cutoff,
+            )
+            stale_tokens = stale_otps = orphan_radius_rows = 0
+            if not dry_run:
+                stale_tokens = int(
+                    session.execute(
+                        delete(VoucherHandoffTokenModel).where(
+                            VoucherHandoffTokenModel.expires_at < stale_before
+                        )
+                    ).rowcount
+                    or 0
+                )
+                stale_otps = int(
+                    session.execute(
+                        delete(TrialPhoneOtpModel).where(
+                            TrialPhoneOtpModel.expires_at < stale_before
+                        )
+                    ).rowcount
+                    or 0
+                )
+                orphan_radius_rows = _reconcile_orphan_radius(session)
+
+        fup_queues_removed = 0
+        if not dry_run and counts.get("fup_targets"):
+            fup_queues_removed = _remove_fup_queues(counts["fup_targets"])
+
+        logger.info(
+            "Expired-voucher purge: days=%s cutoff=%s dry_run=%s deleted=%s "
+            "void_deleted=%s batches=%s candidates=%s skipped_open_sessions=%s "
+            "radius_rows_removed=%s handoff_tokens_deleted=%s "
+            "stale_handoff_tokens_deleted=%s stale_trial_otps_deleted=%s "
+            "orphan_radius_rows_removed=%s fup_queues_removed=%s "
+            "oldest_deleted_id=%s newest_deleted_id=%s",
+            days,
+            cutoff.isoformat(timespec="seconds"),
+            bool(dry_run),
+            counts.get("deleted", 0),
+            counts.get("void_deleted", 0),
+            counts.get("batches", 0),
+            counts.get("candidates", 0),
+            counts.get("skipped_open_sessions", 0),
+            counts.get("radius_rows_removed", 0),
+            counts.get("handoff_tokens_deleted", 0),
+            stale_tokens,
+            stale_otps,
+            orphan_radius_rows,
+            fup_queues_removed,
+            counts.get("oldest_deleted_id"),
+            counts.get("newest_deleted_id"),
+        )
+        return {
+            "days": days,
+            "cutoff": cutoff.isoformat(timespec="seconds"),
+            "dry_run": bool(dry_run),
+            "deleted": int(counts.get("deleted", 0)),
+            "void_deleted": int(counts.get("void_deleted", 0)),
+            "batches": int(counts.get("batches", 0)),
+            "candidates": int(counts.get("candidates", 0)),
+            "skipped_open_sessions": int(
+                counts.get("skipped_open_sessions", 0)
+            ),
+            "radius_rows_removed": int(counts.get("radius_rows_removed", 0)),
+            "handoff_tokens_deleted": int(
+                counts.get("handoff_tokens_deleted", 0)
+            ),
+            "oldest_deleted_id": counts.get("oldest_deleted_id"),
+            "newest_deleted_id": counts.get("newest_deleted_id"),
+            "stale_handoff_tokens_deleted": stale_tokens,
+            "stale_trial_otps_deleted": stale_otps,
+            "orphan_radius_rows_removed": orphan_radius_rows,
+            "fup_queues_removed": fup_queues_removed,
+        }
+    finally:
+        try:
+            redis.delete(_PURGE_LOCK_KEY)
+        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
+            logger.warning(
+                "Could not release the expired-voucher purge lock", exc_info=True
+            )
+
+
+def _reconcile_orphan_radius(session: Session) -> int:
+    """Remove RADIUS identities that no voucher row owns any more.
+
+    Vouchers are the only writers of `radcheck`/`radreply`/`radusergroup`
+    (session reset also removes, never adds), so an unknown username is
+    always residue from a manual deletion or a crashed cleanup.
+    """
+    live_usernames = select(
+        func.coalesce(VoucherModel.radius_username, VoucherModel.hidden_username)
+    )
+    removed = 0
+    for model in (RadCheckModel, RadReplyModel, RadUserGroupModel):
+        result = session.execute(
+            delete(model)
+            .where(~model.username.in_(live_usernames))
+            .execution_options(synchronize_session=False)
+        )
+        removed += int(result.rowcount or 0)
+    return removed
+
+
+def _remove_fup_queues(targets: list[tuple[int, str]]) -> int:
+    """Best-effort removal of `fup-<username>` fallback queues on routers."""
+    removed = 0
+    try:
+        with session_scope() as session:
+            devices = SqlAlchemyDeviceRepository(session)
+            factory = MikroTikAdapterFactory.from_settings(get_settings())
+            for branch_id, username in targets:
+                try:
+                    routers, _ = devices.list(
+                        branch_id=branch_id,
+                        status=None,
+                        search=None,
+                        offset=0,
+                        limit=50,
+                    )
+                except Exception:  # noqa: BLE001 - router cleanup never blocks
+                    logger.warning(
+                        "FUP queue cleanup could not list branch %s routers",
+                        branch_id,
+                        exc_info=True,
+                    )
+                    continue
+                for router in routers:
+                    adapter = factory(router)
+                    try:
+                        adapter.open()
+                        remove = getattr(adapter, "remove_simple_queue", None)
+                        if callable(remove):
+                            removed += int(
+                                remove(
+                                    name=f"fup-{username}",
+                                    comment=f"fup:{username}",
+                                )
+                                or 0
+                            )
+                    except Exception:  # noqa: BLE001 - best-effort
+                        logger.warning(
+                            "FUP queue cleanup failed for %s on router %s",
+                            username,
+                            getattr(router, "host_ip", "?"),
+                            exc_info=True,
+                        )
+                    finally:
+                        try:
+                            adapter.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+    except Exception:  # noqa: BLE001 - router cleanup never blocks the purge
+        logger.warning("FUP queue cleanup skipped", exc_info=True)
+    return removed

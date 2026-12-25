@@ -88,6 +88,50 @@ mysql_app -e "UPDATE vouchers
     AND plan_type <> 'FREE_TRIAL'
     AND used_at IS NOT NULL";
 
+# MySQL 8 has no `ADD COLUMN IF NOT EXISTS`, so each new column is checked
+# against information_schema first; re-running is a no-op.
+add_column_if_missing() {
+	table="$1"; column="$2"; ddl="$3"; after="$4"
+	exists=$(mysql_app -N -e "SELECT COUNT(*) FROM information_schema.COLUMNS
+	  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$table' AND COLUMN_NAME = '$column'")
+	if [ "$exists" = "0" ]; then
+		echo "db-init: adding $table.$column"
+		if [ -n "$after" ]; then
+			mysql_app -e "ALTER TABLE \`$table\` ADD COLUMN \`$column\` $ddl AFTER \`$after\`;"
+		else
+			mysql_app -e "ALTER TABLE \`$table\` ADD COLUMN \`$column\` $ddl;"
+		fi
+	fi
+}
+
+# Same information_schema guard for indexes (MySQL 8 has no CREATE INDEX IF
+# NOT EXISTS). `columns` is the parenthesised column list, e.g. "(status, x)".
+add_index_if_missing() {
+	table="$1"; index="$2"; columns="$3"
+	exists=$(mysql_app -N -e "SELECT COUNT(*) FROM information_schema.STATISTICS
+	  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$table' AND INDEX_NAME = '$index'")
+	if [ "$exists" = "0" ]; then
+		echo "db-init: adding index $index on $table"
+		mysql_app -e "ALTER TABLE \`$table\` ADD INDEX \`$index\` $columns;"
+	fi
+}
+
+# Per-branch PCQ queue types: 0 = no per-user cap; buffer in KiB
+# (50 KiB per expected concurrent user, 15000 ~ 300 users).
+add_column_if_missing branches pcq_download_rate "INT NOT NULL DEFAULT 0" download_capacity_mbps
+add_column_if_missing branches pcq_upload_rate "INT NOT NULL DEFAULT 0" pcq_download_rate
+add_column_if_missing branches pcq_total_limit_kib "INT NOT NULL DEFAULT 15000" pcq_upload_rate
+
+# Expired-voucher retention: `expired_at` is the single terminal timestamp the
+# nightly purge ages on (existing EXPIRED rows are backfilled from the best
+# available column so a deploy can purge immediately).
+add_column_if_missing vouchers expired_at "DATETIME NULL" deactivated_at
+add_index_if_missing vouchers ix_vouchers_status_expired_at "(status, expired_at)"
+echo "db-init: backfilling vouchers.expired_at for EXPIRED rows"
+mysql_app -e "UPDATE vouchers
+  SET expired_at = COALESCE(deactivated_at, expires_at, used_at, updated_at, created_at)
+  WHERE status = 'EXPIRED' AND expired_at IS NULL";
+
 # --------------------------------------------------------------- 3. roles ---
 # Never fatal: FreeRADIUS is the only consumer of the radius account.
 if [ "${DB_INIT_ROLES:-1}" = "1" ] && [ -n "${RADIUS_DB_USER:-}" ]; then

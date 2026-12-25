@@ -18,6 +18,9 @@ class UpdateBranchCommand:
     subnet: str | None = None
     upload_capacity_mbps: int | None = None
     download_capacity_mbps: int | None = None
+    pcq_download_rate: int | None = None
+    pcq_upload_rate: int | None = None
+    pcq_total_limit_kib: int | None = None
     is_active: bool | None = None
 
 
@@ -45,6 +48,11 @@ class UpdateBranchHandler:
                     "download_capacity_mbps",
                     command.download_capacity_mbps,
                 ),
+                # `0` is a valid PCQ rate (no per-user cap): only `None` is
+                # "leave unchanged".
+                ("pcq_download_rate", command.pcq_download_rate),
+                ("pcq_upload_rate", command.pcq_upload_rate),
+                ("pcq_total_limit_kib", command.pcq_total_limit_kib),
             )
             if value is not None
         }

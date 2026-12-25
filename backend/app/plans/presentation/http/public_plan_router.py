@@ -128,6 +128,16 @@ def _trial_available_to_customer(
         return False
     voucher = vouchers.get_by_id(int(session.get("voucher_id") or 0))
     if voucher is None:
+        # The voucher row may have been removed by expired-voucher retention;
+        # the never-purged trial_claims ledger still proves this device already
+        # had a free trial in the branch, so trials stay hidden.
+        branch_id = int(session.get("branch_id") or 0)
+        mac = str(session.get("mac") or "")
+        claim_check = getattr(vouchers, "has_branch_trial_claim", None)
+        if branch_id > 0 and mac and callable(claim_check):
+            return bool(
+                claim_check(branch_id=branch_id, mac_address=mac)
+            )
         return False
     if voucher.plan_type.value != "FREE_TRIAL":
         return False

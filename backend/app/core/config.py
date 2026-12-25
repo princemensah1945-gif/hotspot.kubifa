@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     # ----------------------------------------------------------- retention ---
     # Incident Log only: `app/alerts/.../alert_retention_task.py` reads this.
     # (There are no session-log or business-data purge jobs yet.)
+    # Expired-voucher retention: the nightly `vouchers.purge_expired` task
+    # deletes EXPIRED vouchers whose `expired_at` is older than this many days.
+    # 0 disables the purge; `VOUCHER_PURGE_*` bound one run's lock window.
+    voucher_expired_retention_days: int = Field(default=30)
+    voucher_purge_batch_size: int = Field(default=1000)
+    voucher_purge_max_batches: int = Field(default=50)
+    # 0 = VOID vouchers are kept forever (default).
+    voucher_void_retention_days: int = Field(default=0)
 
     # -------------------------------------------------- devices / portal ----
     # Walled-garden target the router redirects hotspot clients to.
@@ -391,6 +399,21 @@ class Settings(BaseSettings):
         """0 disables the Incident Log purge; negative is a typo."""
         if self.alert_log_retention_days < 0:
             raise ValueError("ALERT_LOG_RETENTION_DAYS cannot be negative.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_voucher_retention(self) -> "Settings":
+        """Retention windows may be 0 (disabled) but never negative."""
+        if self.voucher_expired_retention_days < 0:
+            raise ValueError(
+                "VOUCHER_EXPIRED_RETENTION_DAYS cannot be negative."
+            )
+        if self.voucher_void_retention_days < 0:
+            raise ValueError("VOUCHER_VOID_RETENTION_DAYS cannot be negative.")
+        if self.voucher_purge_batch_size < 1:
+            raise ValueError("VOUCHER_PURGE_BATCH_SIZE must be positive.")
+        if self.voucher_purge_max_batches < 1:
+            raise ValueError("VOUCHER_PURGE_MAX_BATCHES must be positive.")
         return self
 
     @model_validator(mode="after")

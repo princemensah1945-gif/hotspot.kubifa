@@ -3,11 +3,13 @@
 The voucher is bound to its MAC at RADIUS (`Calling-Station-Id`) and
 `/ip/hotspot/ip-binding`. On top of that this service installs:
 
-  * a hotspot user profile with `shared-users=max_devices`;
+  * a hotspot user profile with `shared-users=max_devices` and
+    `parent-queue=hotspot.kubifa` - the RADIUS `Mikrotik-Rate-Limit` creates a
+    dynamic queue for the user, and the parent queue nests it under the branch
+    PCQ queue (no separate root-level per-device queue);
   * a forwarded-TTL drop rule to block NATed/tethered clients;
   * a per-MAC firewall connection limit;
-  * a DHCP-forward guard and, when the client IP is known, a per-device
-    simple queue using the voucher's rate limit.
+  * a DHCP-forward guard.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.devices.application.branch_queue import aggregate_queue_name
 from app.vouchers.domain.services.radius_limits import hotspot_profile_name
 
 logger = logging.getLogger(__name__)
@@ -38,10 +41,15 @@ class RouteroSAntiTethering:
         mac = str(mac_address).strip().upper()
         shared = max(1, int(max_devices))
         profile = hotspot_profile_name(shared)
+        parent_queue = aggregate_queue_name(branch_id)
         ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:ttl"
         conn_comment = f"hotspot.kubifa-tether:{voucher_code}:conn"
         dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:dhcp"
-        queue_comment = f"hotspot.kubifa-device:{voucher_code}"
+        # `rate_limit` / `client_ip` stay accepted for the caller's sake but
+        # are no longer turned into a root-level `device-*` queue: the RADIUS
+        # Mikrotik-Rate-Limit already creates a dynamic per-user queue, and it
+        # now nests under the branch queue via the profile's parent-queue.
+        del rate_limit, client_ip
 
         devices, _ = self._devices.list(
             branch_id=branch_id, status=None, search=None, offset=0, limit=50
@@ -52,7 +60,9 @@ class RouteroSAntiTethering:
             try:
                 adapter.open()
                 adapter.ensure_hotspot_user_profile(
-                    name=profile, shared_users=shared
+                    name=profile,
+                    shared_users=shared,
+                    parent_queue=parent_queue,
                 )
                 adapter.ensure_firewall_filter(
                     comment=ttl_comment,
@@ -83,17 +93,11 @@ class RouteroSAntiTethering:
                         "action": "drop",
                     },
                 )
-                if client_ip and rate_limit:
-                    adapter.ensure_simple_queue_limit(
-                        name=f"device-{voucher_code}",
-                        target=client_ip,
-                        max_limit=rate_limit,
-                        comment=queue_comment,
-                    )
                 if self._verify(
                     adapter,
                     profile=profile,
                     shared=shared,
+                    parent_queue=parent_queue,
                     comments=(ttl_comment, conn_comment, dhcp_comment),
                 ):
                     applied = True
@@ -151,6 +155,7 @@ class RouteroSAntiTethering:
         *,
         profile: str,
         shared: int,
+        parent_queue: str,
         comments: tuple[str, ...],
     ) -> bool:
         profiles = adapter.list_hotspot_user_profiles()
@@ -158,6 +163,7 @@ class RouteroSAntiTethering:
             isinstance(row, dict)
             and row.get("name") == profile
             and str(row.get("shared-users")) == str(shared)
+            and str(row.get("parent-queue") or "").strip() == parent_queue
             for row in profile_ok_rows(profiles)
         )
         rules = adapter.list_firewall_filters()

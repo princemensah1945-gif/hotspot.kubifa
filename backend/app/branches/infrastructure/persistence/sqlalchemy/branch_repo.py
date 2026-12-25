@@ -52,6 +52,9 @@ class SqlAlchemyBranchRepository:
             max_clients=branch.max_clients,
             upload_capacity_mbps=branch.upload_capacity_mbps,
             download_capacity_mbps=branch.download_capacity_mbps,
+            pcq_download_rate=branch.pcq_download_rate,
+            pcq_upload_rate=branch.pcq_upload_rate,
+            pcq_total_limit_kib=branch.pcq_total_limit_kib,
             device_status=branch.device_status,
             is_active=branch.is_active,
         )
@@ -79,6 +82,9 @@ class SqlAlchemyBranchRepository:
         model.max_clients = branch.max_clients
         model.upload_capacity_mbps = branch.upload_capacity_mbps
         model.download_capacity_mbps = branch.download_capacity_mbps
+        model.pcq_download_rate = branch.pcq_download_rate
+        model.pcq_upload_rate = branch.pcq_upload_rate
+        model.pcq_total_limit_kib = branch.pcq_total_limit_kib
         model.device_status = branch.device_status
         model.is_active = branch.is_active
         try:
@@ -265,6 +271,9 @@ def _to_entity(
         max_clients=capacity if capacity is not None else model.max_clients,
         upload_capacity_mbps=model.upload_capacity_mbps,
         download_capacity_mbps=model.download_capacity_mbps,
+        pcq_download_rate=int(model.pcq_download_rate or 0),
+        pcq_upload_rate=int(model.pcq_upload_rate or 0),
+        pcq_total_limit_kib=int(model.pcq_total_limit_kib or 15000),
         device_status=device_status,
         is_active=model.is_active,
         created_at=model.created_at,

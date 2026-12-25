@@ -11,6 +11,9 @@ type TextField =
   | 'timezone'
   | 'upload_capacity_mbps'
   | 'download_capacity_mbps'
+  | 'pcq_download_rate'
+  | 'pcq_upload_rate'
+  | 'pcq_total_limit_kib'
 
 interface FormValues {
   name: string
@@ -18,6 +21,9 @@ interface FormValues {
   timezone: string
   upload_capacity_mbps: string
   download_capacity_mbps: string
+  pcq_download_rate: string
+  pcq_upload_rate: string
+  pcq_total_limit_kib: string
   is_active: boolean
 }
 
@@ -27,6 +33,9 @@ const EMPTY_VALUES: FormValues = {
   timezone: 'UTC',
   upload_capacity_mbps: '',
   download_capacity_mbps: '',
+  pcq_download_rate: '0',
+  pcq_upload_rate: '0',
+  pcq_total_limit_kib: '15000',
   is_active: true,
 }
 
@@ -40,6 +49,19 @@ function optionalCapacity(value: string): number | null {
   return /^\d+$/.test(text) ? Number(text) : Number.NaN
 }
 
+/** PCQ rates: blank means 0 (no per-user PCQ cap). */
+function parsePcqRate(value: string): number {
+  const text = value.trim()
+  if (!text) return 0
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN
+}
+
+/** PCQ total buffer in KiB (required, >= 1). */
+function parsePcqKib(value: string): number {
+  const text = value.trim()
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN
+}
+
 function valuesFrom(branch: Branch | null): FormValues {
   if (!branch) return { ...EMPTY_VALUES }
   return {
@@ -48,6 +70,9 @@ function valuesFrom(branch: Branch | null): FormValues {
     timezone: branch.timezone,
     upload_capacity_mbps: optionalText(branch.upload_capacity_mbps),
     download_capacity_mbps: optionalText(branch.download_capacity_mbps),
+    pcq_download_rate: optionalText(branch.pcq_download_rate ?? 0),
+    pcq_upload_rate: optionalText(branch.pcq_upload_rate ?? 0),
+    pcq_total_limit_kib: optionalText(branch.pcq_total_limit_kib ?? 15000),
     is_active: branch.is_active,
   }
 }
@@ -61,6 +86,17 @@ function validate(values: FormValues): Record<string, string> {
     if (parsed !== null && (Number.isNaN(parsed) || parsed < 1 || parsed > 100_000)) {
       errors[field] = 'Enter capacity in whole Mbps (1 to 100,000) or leave blank.'
     }
+  }
+  for (const field of ['pcq_download_rate', 'pcq_upload_rate'] as const) {
+    const parsed = parsePcqRate(values[field])
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > 100_000) {
+      errors[field] = 'Enter a per-user cap in whole Mbps (0 to 100,000); 0 = no cap.'
+    }
+  }
+  const kib = parsePcqKib(values.pcq_total_limit_kib)
+  if (Number.isNaN(kib) || kib < 1 || kib > 1_000_000) {
+    errors.pcq_total_limit_kib =
+      'Enter the PCQ buffer in whole KiB (1 to 1,000,000).'
   }
   return errors
 }
@@ -128,6 +164,9 @@ export function BranchFormModal({
       timezone: values.timezone.trim() || 'UTC',
       upload_capacity_mbps: optionalCapacity(values.upload_capacity_mbps),
       download_capacity_mbps: optionalCapacity(values.download_capacity_mbps),
+      pcq_download_rate: parsePcqRate(values.pcq_download_rate),
+      pcq_upload_rate: parsePcqRate(values.pcq_upload_rate),
+      pcq_total_limit_kib: parsePcqKib(values.pcq_total_limit_kib),
       is_active: values.is_active,
     }
 
@@ -135,6 +174,20 @@ export function BranchFormModal({
   }
 
   const isEditing = branch !== null
+  const pcqDown = parsePcqRate(values.pcq_download_rate)
+  const pcqUp = parsePcqRate(values.pcq_upload_rate)
+  const formUpload = optionalCapacity(values.upload_capacity_mbps)
+  const formDownload = optionalCapacity(values.download_capacity_mbps)
+  const pcqDownWarn =
+    !Number.isNaN(pcqDown) &&
+    formDownload !== null &&
+    !Number.isNaN(formDownload) &&
+    pcqDown > formDownload
+  const pcqUpWarn =
+    !Number.isNaN(pcqUp) &&
+    formUpload !== null &&
+    !Number.isNaN(formUpload) &&
+    pcqUp > formUpload
 
   return (
     <ModelBase
@@ -292,6 +345,118 @@ export function BranchFormModal({
             <p className="m-0 text-xs text-[var(--muted)]">
               Real WAN capacity. Plans above this are blocked; the router gets a
               shared PCQ queue at this limit.
+            </p>
+          </div>
+
+          <div className="grid gap-1.5">
+            <label
+              className={styles.form.label}
+              htmlFor="branch-pcq-download-rate"
+            >
+              Download per-user cap (Mbps)
+            </label>
+            <input
+              id="branch-pcq-download-rate"
+              className={FIELD_CLASS}
+              value={values.pcq_download_rate}
+              inputMode="numeric"
+              placeholder="0"
+              disabled={isSaving}
+              aria-invalid={Boolean(fieldErrors.pcq_download_rate)}
+              aria-describedby={
+                fieldErrors.pcq_download_rate
+                  ? 'branch-pcq-download-rate-error'
+                  : undefined
+              }
+              onChange={(event) =>
+                setText('pcq_download_rate', event.target.value)
+              }
+            />
+            <FieldError
+              message={fieldErrors.pcq_download_rate}
+              id="branch-pcq-download-rate-error"
+            />
+            <p className="m-0 text-xs text-[var(--muted)]">
+              0 = equal dynamic sharing; 20 = no user above 20 Mbps.
+            </p>
+            {pcqDownWarn ? (
+              <p className="m-0 text-xs text-[var(--danger)]">
+                Higher than the download backhaul ({formDownload} Mbps); the
+                backhaul still caps the total.
+              </p>
+            ) : null}
+          </div>
+
+          <div className="grid gap-1.5">
+            <label
+              className={styles.form.label}
+              htmlFor="branch-pcq-upload-rate"
+            >
+              Upload per-user cap (Mbps)
+            </label>
+            <input
+              id="branch-pcq-upload-rate"
+              className={FIELD_CLASS}
+              value={values.pcq_upload_rate}
+              inputMode="numeric"
+              placeholder="0"
+              disabled={isSaving}
+              aria-invalid={Boolean(fieldErrors.pcq_upload_rate)}
+              aria-describedby={
+                fieldErrors.pcq_upload_rate
+                  ? 'branch-pcq-upload-rate-error'
+                  : undefined
+              }
+              onChange={(event) =>
+                setText('pcq_upload_rate', event.target.value)
+              }
+            />
+            <FieldError
+              message={fieldErrors.pcq_upload_rate}
+              id="branch-pcq-upload-rate-error"
+            />
+            <p className="m-0 text-xs text-[var(--muted)]">
+              0 = equal dynamic sharing; 10 = no user above 10 Mbps.
+            </p>
+            {pcqUpWarn ? (
+              <p className="m-0 text-xs text-[var(--danger)]">
+                Higher than the upload backhaul ({formUpload} Mbps); the
+                backhaul still caps the total.
+              </p>
+            ) : null}
+          </div>
+
+          <div className="grid gap-1.5 sm:col-span-2">
+            <label
+              className={styles.form.label}
+              htmlFor="branch-pcq-total-limit"
+            >
+              PCQ total buffer (KiB)
+            </label>
+            <input
+              id="branch-pcq-total-limit"
+              className={FIELD_CLASS}
+              value={values.pcq_total_limit_kib}
+              inputMode="numeric"
+              placeholder="15000"
+              disabled={isSaving}
+              aria-invalid={Boolean(fieldErrors.pcq_total_limit_kib)}
+              aria-describedby={
+                fieldErrors.pcq_total_limit_kib
+                  ? 'branch-pcq-total-limit-error'
+                  : undefined
+              }
+              onChange={(event) =>
+                setText('pcq_total_limit_kib', event.target.value)
+              }
+            />
+            <FieldError
+              message={fieldErrors.pcq_total_limit_kib}
+              id="branch-pcq-total-limit-error"
+            />
+            <p className="m-0 text-xs text-[var(--muted)]">
+              50 KiB × expected concurrent users; 20 users = 1000 KiB; 300 users
+              = 15000 KiB.
             </p>
           </div>
 

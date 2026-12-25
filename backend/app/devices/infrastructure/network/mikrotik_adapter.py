@@ -14,6 +14,7 @@ before it leaves this module.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 from urllib.parse import quote
 
@@ -49,6 +50,119 @@ except ModuleNotFoundError:  # pragma: no cover
 
 
 _TLS_PORTS = frozenset({443, 8443})
+
+logger = logging.getLogger(__name__)
+
+# RouterOS accepts PCQ queue-type limits either with a `KiB` suffix or as plain
+# bytes, and current v7 builds accept `pcq-rate=0` while older ones want the
+# property omitted. Rather than assuming one syntax, the first variant the
+# router accepts is remembered (per process) and logged - the others stay as a
+# verified fallback.
+_PCQ_SYNTAX: str | None = None
+
+
+def _pcq_payload_variants(
+    *,
+    name: str,
+    classifier: str,
+    rate_mbps: int,
+    limit_kib: int,
+    total_limit_kib: int,
+) -> list[tuple[str, dict[str, str]]]:
+    """Candidate `/queue/type` payloads, most likely syntax first."""
+    rate = max(0, int(rate_mbps))
+    limit = max(1, int(limit_kib))
+    total = max(1, int(total_limit_kib))
+
+    suffix = {
+        "name": name,
+        "kind": "pcq",
+        "pcq-classifier": classifier,
+        "pcq-limit": f"{limit}KiB",
+        "pcq-total-limit": f"{total}KiB",
+        "pcq-rate": f"{rate}M" if rate > 0 else "0",
+    }
+    numeric = {
+        "name": name,
+        "kind": "pcq",
+        "pcq-classifier": classifier,
+        "pcq-limit": str(limit * 1024),
+        "pcq-total-limit": str(total * 1024),
+        "pcq-rate": str(rate * 1_000_000) if rate > 0 else "0",
+    }
+    omitted = dict(numeric)
+    omitted.pop("pcq-rate", None)
+
+    variants: list[tuple[str, dict[str, str]]] = [
+        ("suffix", suffix),
+        ("numeric", numeric),
+    ]
+    if rate == 0:
+        variants.append(("numeric-no-rate", omitted))
+    if _PCQ_SYNTAX is not None:
+        variants.sort(key=lambda item: 0 if item[0] == _PCQ_SYNTAX else 1)
+    return variants
+
+
+def _provision_pcq_queue_type(
+    *,
+    name: str,
+    classifier: str,
+    rate_mbps: int,
+    limit_kib: int,
+    total_limit_kib: int,
+    comment: str | None,
+    upsert: Callable[[dict[str, str]], None],
+    read_rows: Callable[[], list[dict[str, Any]]],
+) -> bool:
+    """Upsert one PCQ queue type, probing the syntax the router accepts."""
+    global _PCQ_SYNTAX
+    attempts: list[str] = []
+    for label, payload in _pcq_payload_variants(
+        name=name,
+        classifier=classifier,
+        rate_mbps=rate_mbps,
+        limit_kib=limit_kib,
+        total_limit_kib=total_limit_kib,
+    ):
+        body = dict(payload)
+        if comment:
+            body["comment"] = comment
+        try:
+            upsert(body)
+        except DeviceApiError as exc:
+            attempts.append(f"{label}: {exc}")
+            continue
+        if _PCQ_SYNTAX != label:
+            _PCQ_SYNTAX = label
+            logger.info(
+                "RouterOS accepted the %s syntax for PCQ queue type %s",
+                label,
+                name,
+            )
+        return _queue_type_exists(read_rows(), name=name, classifier=classifier)
+    logger.warning(
+        "Could not create PCQ queue type %s on the router: %s",
+        name,
+        " | ".join(attempts) or "no syntax variant accepted",
+    )
+    return False
+
+
+def _queue_type_exists(
+    rows: list[dict[str, Any]], *, name: str, classifier: str | None = None
+) -> bool:
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("name") != name:
+            continue
+        if str(row.get("kind") or "").lower() != "pcq":
+            continue
+        if classifier:
+            row_classifier = str(row.get("pcq-classifier") or "").lower()
+            if row_classifier and row_classifier != classifier.lower():
+                continue
+        return True
+    return False
 
 
 def _as_int(value: Any) -> int | None:
@@ -186,6 +300,36 @@ class MikroTikPort(Protocol):
         """Create/update the branch-wide PCQ/simple aggregate queue."""
         ...
 
+    def list_queue_types(self) -> list[dict[str, Any]]:
+        """`/queue/type` - queue types available on the router."""
+        ...
+
+    def ensure_pcq_queue_type(
+        self,
+        *,
+        name: str,
+        classifier: str,
+        rate_mbps: int,
+        limit_kib: int,
+        total_limit_kib: int,
+        comment: str | None = None,
+    ) -> bool:
+        """Create/update one PCQ `/queue/type` entry (idempotent by name).
+
+        `rate_mbps=0` means no per-user PCQ cap. The syntax that RouterOS
+        accepts (KiB suffix vs bytes, `pcq-rate=0` vs omitted) is probed once
+        and cached - see `_pcq_payload_variants`.
+        """
+        ...
+
+    def remove_queue_type(self, *, name: str) -> bool:
+        """Delete a `/queue/type` entry by name; False when absent."""
+        ...
+
+    def remove_simple_queue(self, *, name: str, comment: str) -> int:
+        """Delete `/queue/simple` rows matching the name or the comment."""
+        ...
+
     def list_firewall_filters(self) -> list[dict[str, Any]]:
         """`/ip/firewall/filter` - firewall filter rules."""
         ...
@@ -205,9 +349,17 @@ class MikroTikPort(Protocol):
         ...
 
     def ensure_hotspot_user_profile(
-        self, *, name: str, shared_users: int
+        self,
+        *,
+        name: str,
+        shared_users: int,
+        parent_queue: str | None = None,
     ) -> bool:
-        """Create/update a hotspot profile with the required shared-users."""
+        """Create/update a hotspot profile with the required shared-users.
+
+        `parent_queue` (e.g. `hotspot.kubifa`) makes RouterOS nest the dynamic
+        per-user simple queues under the branch queue instead of `parent=none`.
+        """
         ...
 
     def list_ip_bindings(self) -> list[dict[str, Any]]:
@@ -471,6 +623,79 @@ class MikroTikBinaryAdapter:
         self._command("/queue/simple/add", params=payload)
         return True
 
+    # --------------------------------------------------------- queue types --
+    def list_queue_types(self) -> list[dict[str, Any]]:
+        return self._read("queue", "type")
+
+    def _upsert_queue_type(self, payload: dict[str, str]) -> None:
+        rows = self.list_queue_types()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == payload["name"]
+            ),
+            None,
+        )
+        if existing is not None:
+            type_id = existing.get(".id") or existing.get("id")
+            if type_id:
+                self._command(
+                    "/queue/type/set",
+                    params={".id": str(type_id), **payload},
+                )
+                return
+        self._command("/queue/type/add", params=payload)
+
+    def ensure_pcq_queue_type(
+        self,
+        *,
+        name: str,
+        classifier: str,
+        rate_mbps: int,
+        limit_kib: int,
+        total_limit_kib: int,
+        comment: str | None = None,
+    ) -> bool:
+        return _provision_pcq_queue_type(
+            name=name,
+            classifier=classifier,
+            rate_mbps=rate_mbps,
+            limit_kib=limit_kib,
+            total_limit_kib=total_limit_kib,
+            comment=comment,
+            upsert=self._upsert_queue_type,
+            read_rows=self.list_queue_types,
+        )
+
+    def remove_queue_type(self, *, name: str) -> bool:
+        removed = False
+        for row in self.list_queue_types():
+            if not isinstance(row, dict) or row.get("name") != name:
+                continue
+            type_id = row.get(".id") or row.get("id")
+            if not type_id:
+                continue
+            self._command("/queue/type/remove", params={".id": str(type_id)})
+            removed = True
+        return removed
+
+    def remove_simple_queue(self, *, name: str, comment: str) -> int:
+        removed = 0
+        for row in self.list_simple_queues():
+            if not isinstance(row, dict):
+                continue
+            if row.get("name") != name and row.get("comment") != comment:
+                continue
+            queue_id = row.get(".id") or row.get("id")
+            if not queue_id:
+                continue
+            self._command(
+                "/queue/simple/remove", params={".id": str(queue_id)}
+            )
+            removed += 1
+        return removed
+
     def list_firewall_filters(self) -> list[dict[str, Any]]:
         return self._read("ip", "firewall", "filter")
 
@@ -517,7 +742,11 @@ class MikroTikBinaryAdapter:
         return self._read("ip", "hotspot", "user", "profile")
 
     def ensure_hotspot_user_profile(
-        self, *, name: str, shared_users: int
+        self,
+        *,
+        name: str,
+        shared_users: int,
+        parent_queue: str | None = None,
     ) -> bool:
         rows = self.list_hotspot_user_profiles()
         existing = next(
@@ -529,6 +758,8 @@ class MikroTikBinaryAdapter:
             None,
         )
         payload = {"shared-users": str(max(1, int(shared_users)))}
+        if parent_queue:
+            payload["parent-queue"] = parent_queue
         if existing is not None:
             profile_id = existing.get(".id") or existing.get("id")
             if profile_id:
@@ -545,6 +776,10 @@ class MikroTikBinaryAdapter:
             isinstance(row, dict)
             and row.get("name") == name
             and str(row.get("shared-users")) == payload["shared-users"]
+            and (
+                not parent_queue
+                or str(row.get("parent-queue") or "").strip() == parent_queue
+            )
             for row in self.list_hotspot_user_profiles()
         )
 
@@ -851,6 +1086,82 @@ class MikroTikRestAdapter:
         self._request("PUT", "/queue/simple", json=payload)
         return True
 
+    # --------------------------------------------------------- queue types --
+    def list_queue_types(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/queue/type")
+
+    def _upsert_queue_type(self, payload: dict[str, str]) -> None:
+        rows = self.list_queue_types()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == payload["name"]
+            ),
+            None,
+        )
+        if existing is not None:
+            type_id = existing.get(".id") or existing.get("id")
+            if type_id:
+                self._request(
+                    "PATCH",
+                    f"/queue/type/{quote(str(type_id), safe='*')}",
+                    json=payload,
+                )
+                return
+        self._request("PUT", "/queue/type", json=payload)
+
+    def ensure_pcq_queue_type(
+        self,
+        *,
+        name: str,
+        classifier: str,
+        rate_mbps: int,
+        limit_kib: int,
+        total_limit_kib: int,
+        comment: str | None = None,
+    ) -> bool:
+        return _provision_pcq_queue_type(
+            name=name,
+            classifier=classifier,
+            rate_mbps=rate_mbps,
+            limit_kib=limit_kib,
+            total_limit_kib=total_limit_kib,
+            comment=comment,
+            upsert=self._upsert_queue_type,
+            read_rows=self.list_queue_types,
+        )
+
+    def remove_queue_type(self, *, name: str) -> bool:
+        removed = False
+        for row in self.list_queue_types():
+            if not isinstance(row, dict) or row.get("name") != name:
+                continue
+            type_id = row.get(".id") or row.get("id")
+            if not type_id:
+                continue
+            self._request(
+                "POST", "/queue/type/remove", json={".id": str(type_id)}
+            )
+            removed = True
+        return removed
+
+    def remove_simple_queue(self, *, name: str, comment: str) -> int:
+        removed = 0
+        for row in self.list_simple_queues():
+            if not isinstance(row, dict):
+                continue
+            if row.get("name") != name and row.get("comment") != comment:
+                continue
+            queue_id = row.get(".id") or row.get("id")
+            if not queue_id:
+                continue
+            self._request(
+                "POST", "/queue/simple/remove", json={".id": str(queue_id)}
+            )
+            removed += 1
+        return removed
+
     def list_firewall_filters(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/firewall/filter")
 
@@ -900,7 +1211,11 @@ class MikroTikRestAdapter:
         return self._request("GET", "/ip/hotspot/user/profile")
 
     def ensure_hotspot_user_profile(
-        self, *, name: str, shared_users: int
+        self,
+        *,
+        name: str,
+        shared_users: int,
+        parent_queue: str | None = None,
     ) -> bool:
         rows = self.list_hotspot_user_profiles()
         existing = next(
@@ -912,6 +1227,8 @@ class MikroTikRestAdapter:
             None,
         )
         payload = {"shared-users": str(max(1, int(shared_users)))}
+        if parent_queue:
+            payload["parent-queue"] = parent_queue
         if existing is not None:
             profile_id = existing.get(".id") or existing.get("id")
             if profile_id:
@@ -930,6 +1247,10 @@ class MikroTikRestAdapter:
             isinstance(row, dict)
             and row.get("name") == name
             and str(row.get("shared-users")) == payload["shared-users"]
+            and (
+                not parent_queue
+                or str(row.get("parent-queue") or "").strip() == parent_queue
+            )
             for row in self.list_hotspot_user_profiles()
         )
 

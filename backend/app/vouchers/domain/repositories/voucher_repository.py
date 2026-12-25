@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.vouchers.domain.entities.voucher import Voucher, VoucherStatus
 from app.vouchers.domain.entities.voucher_batch import VoucherBatch
@@ -63,6 +63,39 @@ class VoucherRepository(Protocol):
     def summary(self) -> dict[str, int]:
         """Count vouchers per status (UNUSED/LOCKED/USED/IN_USE/VOID/EXPIRED)."""
         ...
+
+    def purge_expired_before(
+        self,
+        cutoff: datetime,
+        *,
+        batch_size: int = 1000,
+        max_batches: int = 50,
+        dry_run: bool = False,
+        void_cutoff: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Delete terminally EXPIRED vouchers older than `cutoff` in batches.
+
+        Only `EXPIRED` rows whose `expired_at < cutoff` and that have no open
+        `radacct` session are eligible. When `void_cutoff` is not None, `VOID`
+        rows older than that are purged in the same batched run. `trial_claims`,
+        `voucher_transactions`, `transactions` and `radacct` are never touched.
+
+        Returns counts: `deleted`, `batches`, `radius_rows_removed`,
+        `skipped_open_sessions`, `handoff_tokens_deleted`, `oldest_deleted_id`,
+        `newest_deleted_id`, `void_deleted`, `dry_run`, `candidates` and
+        `fup_targets` (list of ``(branch_id, username)`` pairs for router
+        cleanup, populated only on a real run).
+        """
+        ...
+
+    def code_seen_before(self, code: str) -> bool:
+        """Whether `code` ever appeared in the audit history (never reissue)."""
+        ...
+
+    def has_branch_trial_claim(self, *, branch_id: int, mac_address: str) -> bool:
+        """Whether this MAC has any free-trial claim in the branch."""
+        ...
+
 
     def count_available(self, plan_id: int) -> int:
         """Number of UNUSED vouchers for a plan (inventory check)."""

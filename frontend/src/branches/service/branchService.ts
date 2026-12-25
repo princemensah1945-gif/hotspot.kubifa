@@ -20,6 +20,11 @@ export interface Branch {
   max_clients: number | null
   upload_capacity_mbps: number | null
   download_capacity_mbps: number | null
+  /** Per-user PCQ caps in Mbps (0 = equal dynamic sharing, no per-user cap). */
+  pcq_download_rate: number
+  pcq_upload_rate: number
+  /** Total PCQ buffer in KiB (50 KiB x expected concurrent users). */
+  pcq_total_limit_kib: number
   device_status: BranchDeviceStatus
   is_active: boolean
   created_at: string | null
@@ -60,6 +65,9 @@ export interface BranchInput {
   timezone?: string
   upload_capacity_mbps?: number | null
   download_capacity_mbps?: number | null
+  pcq_download_rate?: number
+  pcq_upload_rate?: number
+  pcq_total_limit_kib?: number
   is_active?: boolean
 }
 

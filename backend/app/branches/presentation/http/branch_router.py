@@ -118,6 +118,24 @@ def get_branch_queue_sync(
     return sync
 
 
+def get_branch_queue_cleanup(
+    session: Session = Depends(get_db),
+) -> Callable[[int], bool]:
+    """Remove the branch queue and its PCQ queue types after a delete."""
+    provisioner = BranchQueueProvisioner(
+        devices=SqlAlchemyDeviceRepository(session),
+        adapter_factory=MikroTikAdapterFactory.from_settings(get_settings()),
+    )
+
+    def cleanup(branch_id: int) -> bool:
+        try:
+            return provisioner.remove_for_branch(branch_id)
+        except Exception:  # noqa: BLE001 - deleting the branch must still succeed
+            return False
+
+    return cleanup
+
+
 def get_branch_connected_devices(
     live_sessions: Callable[[], SessionMetrics] = Depends(
         get_live_session_metrics
@@ -150,6 +168,11 @@ class CreateBranchRequest(BaseModel):
     subnet: str | None = Field(default=None, max_length=32)
     upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
     download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    # Per-user PCQ caps in Mbps (0 = equal dynamic sharing, no per-user cap).
+    pcq_download_rate: int = Field(default=0, ge=0, le=100_000)
+    pcq_upload_rate: int = Field(default=0, ge=0, le=100_000)
+    # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
+    pcq_total_limit_kib: int = Field(default=15_000, ge=1, le=1_000_000)
     is_active: bool = True
 
 
@@ -162,6 +185,11 @@ class UpdateBranchRequest(BaseModel):
     subnet: str | None = Field(default=None, max_length=32)
     upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
     download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    pcq_download_rate: int | None = Field(default=None, ge=0, le=100_000)
+    pcq_upload_rate: int | None = Field(default=None, ge=0, le=100_000)
+    pcq_total_limit_kib: int | None = Field(
+        default=None, ge=1, le=1_000_000
+    )
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -183,6 +211,9 @@ class BranchResponse(BaseModel):
     max_clients: int | None
     upload_capacity_mbps: int | None
     download_capacity_mbps: int | None
+    pcq_download_rate: int = 0
+    pcq_upload_rate: int = 0
+    pcq_total_limit_kib: int = 15_000
     device_status: str
     is_active: bool
     created_at: datetime | None
@@ -224,8 +255,11 @@ class BranchListResponse(BaseModel):
 def create_branch(
     payload: CreateBranchRequest,
     handler: CreateBranchHandler = Depends(get_create_branch_handler),
+    sync_queue: Callable[[int], bool] = Depends(get_branch_queue_sync),
 ) -> BranchResponse:
     dto = handler.handle(CreateBranchCommand(**payload.model_dump()))
+    # Push the PCQ queue types + aggregate queue as soon as the branch exists.
+    sync_queue(dto.id)
     return BranchResponse.model_validate(dto)
 
 
@@ -312,6 +346,9 @@ def update_branch(
 def delete_branch(
     branch_id: int,
     handler: DeleteBranchHandler = Depends(get_delete_branch_handler),
+    cleanup_queue: Callable[[int], bool] = Depends(get_branch_queue_cleanup),
 ) -> Response:
     handler.handle(DeleteBranchCommand(branch_id=branch_id))
+    # Best-effort router cleanup: drop the branch queue and its PCQ types.
+    cleanup_queue(branch_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

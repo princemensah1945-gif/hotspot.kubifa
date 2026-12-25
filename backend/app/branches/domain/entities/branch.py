@@ -37,6 +37,12 @@ class Branch:
     # size the aggregate PCQ queue on the branch router.
     upload_capacity_mbps: int | None = None
     download_capacity_mbps: int | None = None
+    # Per-branch PCQ queue types on the router (Mbps per user; 0 = no
+    # per-user PCQ cap, the branch queue only shares the backhaul fairly).
+    pcq_download_rate: int = 0
+    pcq_upload_rate: int = 0
+    # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
+    pcq_total_limit_kib: int = 15_000
     device_status: str = "UNKNOWN"
     is_active: bool = True
     created_at: datetime | None = None
@@ -78,6 +84,18 @@ class Branch:
                 raise InvalidBranch(
                     f"{label} capacity must be between 1 and 100,000 Mbps."
                 )
+        for label, rate in (
+            ("PCQ download", self.pcq_download_rate),
+            ("PCQ upload", self.pcq_upload_rate),
+        ):
+            if not 0 <= int(rate) <= 100_000:
+                raise InvalidBranch(
+                    f"{label} rate must be between 0 and 100,000 Mbps."
+                )
+        if not 1 <= int(self.pcq_total_limit_kib) <= 1_000_000:
+            raise InvalidBranch(
+                "PCQ total buffer must be between 1 and 1,000,000 KiB."
+            )
         if self.device_status not in _DEVICE_STATUSES:
             raise InvalidBranch(
                 "Device status must be ACTIVE, INACTIVE, UNREACHABLE or UNKNOWN."

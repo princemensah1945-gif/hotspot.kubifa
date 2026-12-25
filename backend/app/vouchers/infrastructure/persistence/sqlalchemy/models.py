@@ -72,6 +72,7 @@ class VoucherModel(Base):
         Index("ix_vouchers_branch_id_status", "branch_id", "status"),
         Index("ix_vouchers_plan_id_status", "plan_id", "status"),
         Index("ix_vouchers_status_locked_at", "status", "locked_at"),
+        Index("ix_vouchers_status_expired_at", "status", "expired_at"),
         Index("ix_vouchers_mac_address", "mac_address"),
     )
 
@@ -115,6 +116,8 @@ class VoucherModel(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Terminal expiry timestamp; the retention purge ages on this column.
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     after_trial_policy: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     # --- snapshot of the plan at generation time (immutable) ---

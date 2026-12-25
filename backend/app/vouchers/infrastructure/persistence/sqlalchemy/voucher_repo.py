@@ -30,14 +30,31 @@ from app.vouchers.domain.exceptions import (
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
+    RadCheckModel,
+    RadReplyModel,
+    RadUserGroupModel,
     TrialClaimModel,
     TrialPhoneOtpModel,
     VoucherBatchModel,
     VoucherHandoffTokenModel,
     VoucherModel,
+    VoucherTransactionModel,
 )
 
 logger = logging.getLogger(__name__)
+
+# Retention predicate: a voucher with an open accounting session is still on
+# (or just left) a router - never delete it.
+_NO_OPEN_SESSION_SQL = (
+    "NOT EXISTS (SELECT 1 FROM radacct r WHERE r.username IN "
+    "(COALESCE(vouchers.radius_username, vouchers.hidden_username), "
+    "vouchers.hidden_username) AND r.acctstoptime IS NULL)"
+)
+_HAS_OPEN_SESSION_SQL = (
+    "EXISTS (SELECT 1 FROM radacct r WHERE r.username IN "
+    "(COALESCE(vouchers.radius_username, vouchers.hidden_username), "
+    "vouchers.hidden_username) AND r.acctstoptime IS NULL)"
+)
 
 
 class SqlAlchemyVoucherRepository:
@@ -392,6 +409,209 @@ class SqlAlchemyVoucherRepository:
             "IN_USE": counts.get("IN_USE", 0),
             "VOID": counts.get("VOID", 0),
             "EXPIRED": counts.get("EXPIRED", 0),
+        }
+
+    # ------------------------------------------------------- retention ------
+    def code_seen_before(self, code: str) -> bool:
+        """Whether the code already exists in the never-purged audit."""
+        return (
+            self._session.execute(
+                select(VoucherTransactionModel.id)
+                .where(VoucherTransactionModel.code == code)
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+
+    def has_branch_trial_claim(self, *, branch_id: int, mac_address: str) -> bool:
+        """Whether this MAC already claimed a free trial in the branch."""
+        return (
+            self._session.execute(
+                select(TrialClaimModel.id)
+                .where(
+                    TrialClaimModel.branch_id == branch_id,
+                    TrialClaimModel.mac_address == mac_address,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+
+    def purge_expired_before(
+        self,
+        cutoff: datetime,
+        *,
+        batch_size: int = 1000,
+        max_batches: int = 50,
+        dry_run: bool = False,
+        void_cutoff: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Delete terminal EXPIRED vouchers older than `cutoff`, in batches.
+
+        Safety rules: only `EXPIRED` rows with `expired_at < cutoff` and no
+        open `radacct` session are eligible. `trial_claims`,
+        `voucher_transactions`, `transactions`, `radacct` and `radpostauth`
+        are never touched. Each batch commits on its own so a large backlog
+        never holds long locks.
+        """
+        batch_size = max(1, int(batch_size))
+        max_batches = max(1, int(max_batches))
+        skipped_open_sessions = int(
+            self._session.execute(
+                select(func.count())
+                .select_from(VoucherModel)
+                .where(
+                    VoucherModel.status == VoucherStatus.EXPIRED,
+                    VoucherModel.expired_at.is_not(None),
+                    VoucherModel.expired_at < cutoff,
+                    text(_HAS_OPEN_SESSION_SQL),
+                )
+            ).scalar_one()
+            or 0
+        )
+        fup_targets: list[tuple[int, str]] = []
+
+        expired = self._purge_old_vouchers(
+            status=VoucherStatus.EXPIRED,
+            age_column=VoucherModel.expired_at,
+            cutoff=cutoff,
+            batch_size=batch_size,
+            max_batches=max_batches,
+            dry_run=dry_run,
+            fup_targets=fup_targets,
+        )
+        void = {
+            "deleted": 0,
+            "batches": 0,
+            "radius_rows_removed": 0,
+            "handoff_tokens_deleted": 0,
+            "candidates": 0,
+            "oldest_deleted_id": None,
+            "newest_deleted_id": None,
+        }
+        if void_cutoff is not None:
+            void = self._purge_old_vouchers(
+                status=VoucherStatus.VOID,
+                age_column=VoucherModel.voided_at,
+                cutoff=void_cutoff,
+                batch_size=batch_size,
+                max_batches=max_batches,
+                dry_run=dry_run,
+                fup_targets=fup_targets,
+            )
+        oldest = [
+            value
+            for value in (expired["oldest_deleted_id"], void["oldest_deleted_id"])
+            if value is not None
+        ]
+        newest = [
+            value
+            for value in (expired["newest_deleted_id"], void["newest_deleted_id"])
+            if value is not None
+        ]
+        return {
+            "deleted": int(expired["deleted"]) + int(void["deleted"]),
+            "batches": int(expired["batches"]) + int(void["batches"]),
+            "radius_rows_removed": int(expired["radius_rows_removed"])
+            + int(void["radius_rows_removed"]),
+            "skipped_open_sessions": skipped_open_sessions,
+            "handoff_tokens_deleted": int(expired["handoff_tokens_deleted"])
+            + int(void["handoff_tokens_deleted"]),
+            "oldest_deleted_id": min(oldest) if oldest else None,
+            "newest_deleted_id": max(newest) if newest else None,
+            "void_deleted": int(void["deleted"]),
+            "candidates": int(expired["candidates"]) + int(void["candidates"]),
+            "dry_run": bool(dry_run),
+            "fup_targets": fup_targets,
+        }
+
+    def _purge_old_vouchers(
+        self,
+        *,
+        status: VoucherStatus,
+        age_column: Any,
+        cutoff: datetime,
+        batch_size: int,
+        max_batches: int,
+        dry_run: bool,
+        fup_targets: list[tuple[int, str]],
+    ) -> dict[str, Any]:
+        deleted = batches = radius_rows_removed = handoff_tokens_deleted = 0
+        candidates = 0
+        oldest_id: int | None = None
+        newest_id: int | None = None
+        last_id = 0
+        for _ in range(max_batches):
+            rows = self._session.execute(
+                select(
+                    VoucherModel.id,
+                    VoucherModel.branch_id,
+                    VoucherModel.radius_username,
+                    VoucherModel.hidden_username,
+                )
+                .where(
+                    VoucherModel.status == status,
+                    age_column.is_not(None),
+                    age_column < cutoff,
+                    VoucherModel.id > last_id,
+                    text(_NO_OPEN_SESSION_SQL),
+                )
+                .order_by(VoucherModel.id.asc())
+                .limit(batch_size)
+            ).all()
+            if not rows:
+                break
+            batches += 1
+            ids = [int(row.id) for row in rows]
+            last_id = ids[-1]
+            candidates += len(ids)
+            if oldest_id is None:
+                oldest_id = ids[0]
+            newest_id = ids[-1]
+            if dry_run:
+                continue
+            usernames = sorted(
+                {
+                    str(row.radius_username or row.hidden_username)
+                    for row in rows
+                }
+                | {str(row.hidden_username) for row in rows}
+            )
+            if usernames:
+                for model in (RadCheckModel, RadReplyModel, RadUserGroupModel):
+                    removed = self._session.execute(
+                        delete(model).where(model.username.in_(usernames))
+                    )
+                    radius_rows_removed += int(removed.rowcount or 0)
+            tokens = self._session.execute(
+                delete(VoucherHandoffTokenModel).where(
+                    VoucherHandoffTokenModel.voucher_id.in_(ids)
+                )
+            )
+            handoff_tokens_deleted += int(tokens.rowcount or 0)
+            result = self._session.execute(
+                delete(VoucherModel).where(
+                    VoucherModel.id.in_(ids),
+                    VoucherModel.status == status,
+                )
+            )
+            deleted += int(result.rowcount or 0)
+            for row in rows:
+                fup_targets.append(
+                    (
+                        int(row.branch_id),
+                        str(row.radius_username or row.hidden_username),
+                    )
+                )
+            self._session.commit()
+        return {
+            "deleted": deleted,
+            "batches": batches,
+            "radius_rows_removed": radius_rows_removed,
+            "handoff_tokens_deleted": handoff_tokens_deleted,
+            "candidates": candidates,
+            "oldest_deleted_id": oldest_id,
+            "newest_deleted_id": newest_id,
         }
 
     def count_available(self, plan_id: int) -> int:
@@ -868,6 +1088,7 @@ def _to_entity(model: VoucherModel) -> Voucher:
         used_at=model.used_at,
         voided_at=model.voided_at,
         expires_at=model.expires_at,
+        expired_at=model.expired_at,
         created_at=model.created_at,
         updated_at=model.updated_at,
     )

@@ -46,6 +46,17 @@ class BranchModel(Base):
     # Real WAN/backhaul capacity in Mbps (used for plan validation + PCQ).
     upload_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     download_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Per-branch PCQ queue types on the router (Mbps per user, 0 = no cap).
+    pcq_download_rate: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    pcq_upload_rate: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
+    pcq_total_limit_kib: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=15000, server_default=text("15000")
+    )
     # ACTIVE / INACTIVE / UNKNOWN - derived from device connectivity.
     device_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'")

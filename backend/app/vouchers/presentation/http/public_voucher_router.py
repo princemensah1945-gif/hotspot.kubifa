@@ -69,6 +69,7 @@ from app.shared.clock import utcnow
 from app.shared.persistence.dependencies import get_db
 from app.shared.rate_limiter import (
     RateLimiter,
+    RateLimiterUnavailable,
     RateLimitExceeded,
     RateLimitPolicy,
     public_purchase_ip_key,
@@ -97,6 +98,7 @@ from app.vouchers.domain.entities.voucher import VoucherStatus
 from app.vouchers.domain.entities.voucher_transaction import (
     CHANNEL_MANUAL,
     CHANNEL_ONLINE,
+    REASON_WRONG_BRANCH,
     RESULT_ALREADY_ACTIVE,
     RESULT_FAILED,
     RESULT_SUCCESS,
@@ -109,6 +111,10 @@ from app.vouchers.domain.exceptions import (
     TrialPhoneRequired,
     VoucherCodeInvalid,
     VoucherError,
+    VoucherExpired,
+    VoucherMacMismatch,
+    VoucherNotFound,
+    VoucherVoided,
     VouchersSoldOut,
 )
 from app.vouchers.domain.repositories.voucher_repository import VoucherRepository
@@ -247,6 +253,30 @@ def get_redeem_handler(
 
 
 # ------------------------------------------------------------ rate limits ---
+# One indistinguishable public error for every "the code cannot be used" state:
+# not found (including purged vouchers), expired, void, bound to another device,
+# or from another branch. Detailed reasons stay in voucher_transactions/logs.
+_PUBLIC_INVALID_VOUCHER_MESSAGE = (
+    "This voucher code is invalid or no longer available."
+)
+_GENERIC_REDEEM_ERRORS = (
+    VoucherCodeInvalid,
+    VoucherNotFound,
+    VoucherExpired,
+    VoucherVoided,
+    VoucherMacMismatch,
+)
+
+
+def _public_invalid_voucher() -> VoucherCodeInvalid:
+    return VoucherCodeInvalid(_PUBLIC_INVALID_VOUCHER_MESSAGE)
+
+
+def _masked_code(code: str) -> str:
+    cleaned = str(code or "")
+    return f"***{cleaned[-4:]}" if len(cleaned) > 4 else "***"
+
+
 def _client_ip(request: Request) -> str:
     settings = get_settings()
     peer = request.client.host if request.client else None
@@ -259,6 +289,7 @@ def _consume_or_raise(
     *,
     limit: int,
     cooldown_seconds: int | None = None,
+    fail_closed: bool = False,
 ) -> None:
     settings = get_settings()
     if not settings.public_rate_limit_enabled:
@@ -268,7 +299,12 @@ def _consume_or_raise(
         policy=RateLimitPolicy(
             limit=limit, window_seconds=settings.public_rate_limit_window_seconds
         ),
+        fail_closed=fail_closed,
     )
+    if fail_closed and getattr(result, "degraded", False):
+        # Voucher redemption must never lose brute-force protection just
+        # because Redis is down; fail closed with a retryable 503.
+        raise RateLimiterUnavailable()
     if not result.allowed:
         raise RateLimitExceeded(
             retry_after=result.retry_after,
@@ -284,12 +320,14 @@ def _enforce(
     key_factory: Callable[[str], str],
     limit: int,
     cooldown_seconds: int | None = None,
+    fail_closed: bool = False,
 ) -> None:
     _consume_or_raise(
         limiter,
         [key_factory(_client_ip(request))],
         limit=limit,
         cooldown_seconds=cooldown_seconds,
+        fail_closed=fail_closed,
     )
 
 
@@ -316,6 +354,8 @@ def enforce_redeem_rate_limit(
         # The portal disables Activate for this long after a 429; the window
         # above only decides when the server accepts a slot again.
         cooldown_seconds=settings.public_redeem_cooldown_seconds,
+        # Voucher guessing protection must survive a Redis outage.
+        fail_closed=True,
     )
 
 
@@ -1061,12 +1101,34 @@ def redeem(
         [public_redeem_mac_key(mac.value)],
         limit=settings.public_redeem_rate_limit_attempts,
         cooldown_seconds=settings.public_redeem_cooldown_seconds,
+        fail_closed=True,
     )
 
     prior = vouchers.get_by_code(canonical) if canonical else None
     plan = plans.get(prior.plan_id) if prior is not None else None
     if prior is not None and int(prior.branch_id) != context_branch_id:
-        raise VoucherError("This voucher does not belong to this hotspot.")
+        # A code from another branch is indistinguishable from a bad code on
+        # the public surface; the audit keeps the real reason.
+        recorded = record_attempt(
+            activity,
+            code=canonical,
+            channel=CHANNEL_MANUAL,
+            result=RESULT_FAILED,
+            mac_address=mac.value,
+            voucher_id=prior.id if prior is not None else None,
+            branch_id=prior.branch_id,
+            plan_id=prior.plan_id,
+            plan=plan,
+            failure_reason=REASON_WRONG_BRANCH,
+        )
+        if recorded is not None:
+            activity.commit()
+        logger.info(
+            "public redeem rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            REASON_WRONG_BRANCH,
+        )
+        raise _public_invalid_voucher()
 
     try:
         voucher = handler.handle(
@@ -1077,6 +1139,7 @@ def redeem(
             )
         )
     except VoucherError as error:
+        reason = failure_reason(error)
         recorded = record_attempt(
             activity,
             code=canonical,
@@ -1087,11 +1150,18 @@ def redeem(
             branch_id=prior.branch_id if prior is not None else None,
             plan_id=prior.plan_id if prior is not None else None,
             plan=plan,
-            failure_reason=failure_reason(error),
+            failure_reason=reason,
         )
         if recorded is not None:
             # The 4xx rolls the request transaction back; keep the audit row.
             activity.commit()
+        logger.info(
+            "public redeem rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            reason,
+        )
+        if isinstance(error, _GENERIC_REDEEM_ERRORS):
+            raise _public_invalid_voucher() from error
         raise
 
     # Re-entering a code this device already holds is not a new sale.
@@ -1219,18 +1289,41 @@ def handoff(
     try:
         canonical = VoucherCode(payload.voucher_code).value
     except VoucherCodeInvalid as exc:
-        raise VoucherError("Voucher code is invalid.") from exc
+        raise _public_invalid_voucher() from exc
     voucher = vouchers.get_by_code(canonical)
-    if voucher is None:
-        raise VoucherError("Voucher code is invalid.")
+    if voucher is None or voucher.status in (
+        VoucherStatus.EXPIRED,
+        VoucherStatus.VOID,
+    ):
+        logger.info(
+            "public handoff rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            voucher.status.value if voucher is not None else "NOT_FOUND",
+        )
+        raise _public_invalid_voucher()
     if int(session.get("voucher_id") or 0) != int(voucher.id or 0):
-        raise HTTPException(status_code=403, detail="Session is for another voucher.")
+        logger.info(
+            "public handoff rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            "VOUCHER_MISMATCH",
+        )
+        raise _public_invalid_voucher()
     if int(session.get("branch_id") or 0) != int(voucher.branch_id):
-        raise HTTPException(status_code=403, detail="Session branch mismatch.")
+        logger.info(
+            "public handoff rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            "BRANCH_MISMATCH",
+        )
+        raise _public_invalid_voucher()
     session_mac = str(session.get("mac") or "")
     active_mac = str(voucher.active_mac) if voucher.active_mac is not None else ""
     if not session_mac or session_mac.upper() != active_mac.upper():
-        raise HTTPException(status_code=403, detail="Session MAC mismatch.")
+        logger.info(
+            "public handoff rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            "MAC_MISMATCH",
+        )
+        raise _public_invalid_voucher()
     if not vouchers.consume_handoff_token(
         token=payload.handoff_token, voucher_id=voucher.id, now=utcnow()
     ):
