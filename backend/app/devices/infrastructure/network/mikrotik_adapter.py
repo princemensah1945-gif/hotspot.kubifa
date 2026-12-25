@@ -111,11 +111,14 @@ def _provision_pcq_queue_type(
     rate_mbps: int,
     limit_kib: int,
     total_limit_kib: int,
-    comment: str | None,
     upsert: Callable[[dict[str, str]], None],
     read_rows: Callable[[], list[dict[str, Any]]],
 ) -> bool:
-    """Upsert one PCQ queue type, probing the syntax the router accepts."""
+    """Upsert one PCQ queue type, probing the syntax the router accepts.
+
+    RouterOS `/queue type` has no `comment` property, so it is never sent -
+    the payload only carries name/kind/classifier and the PCQ limits.
+    """
     global _PCQ_SYNTAX
     attempts: list[str] = []
     for label, payload in _pcq_payload_variants(
@@ -125,9 +128,7 @@ def _provision_pcq_queue_type(
         limit_kib=limit_kib,
         total_limit_kib=total_limit_kib,
     ):
-        body = dict(payload)
-        if comment:
-            body["comment"] = comment
+        body = {key: value for key, value in payload.items() if key != "comment"}
         try:
             upsert(body)
         except DeviceApiError as exc:
@@ -312,13 +313,13 @@ class MikroTikPort(Protocol):
         rate_mbps: int,
         limit_kib: int,
         total_limit_kib: int,
-        comment: str | None = None,
     ) -> bool:
         """Create/update one PCQ `/queue/type` entry (idempotent by name).
 
         `rate_mbps=0` means no per-user PCQ cap. The syntax that RouterOS
         accepts (KiB suffix vs bytes, `pcq-rate=0` vs omitted) is probed once
-        and cached - see `_pcq_payload_variants`.
+        and cached - see `_pcq_payload_variants`. `/queue/type` has no
+        `comment` property, so no comment is ever sent.
         """
         ...
 
@@ -628,24 +629,33 @@ class MikroTikBinaryAdapter:
         return self._read("queue", "type")
 
     def _upsert_queue_type(self, payload: dict[str, str]) -> None:
+        # `/queue type` has no `comment` property; never send it.
+        clean = {key: value for key, value in payload.items() if key != "comment"}
         rows = self.list_queue_types()
         existing = next(
             (
                 row
                 for row in rows
-                if isinstance(row, dict) and row.get("name") == payload["name"]
+                if isinstance(row, dict) and row.get("name") == clean.get("name")
             ),
             None,
         )
         if existing is not None:
             type_id = existing.get(".id") or existing.get("id")
             if type_id:
+                # `name` and `kind` are creation-only; the update sends just
+                # the classifier + PCQ limit/rate settings.
+                update = {
+                    key: value
+                    for key, value in clean.items()
+                    if key not in ("name", "kind")
+                }
                 self._command(
                     "/queue/type/set",
-                    params={".id": str(type_id), **payload},
+                    params={".id": str(type_id), **update},
                 )
                 return
-        self._command("/queue/type/add", params=payload)
+        self._command("/queue/type/add", params=clean)
 
     def ensure_pcq_queue_type(
         self,
@@ -655,7 +665,6 @@ class MikroTikBinaryAdapter:
         rate_mbps: int,
         limit_kib: int,
         total_limit_kib: int,
-        comment: str | None = None,
     ) -> bool:
         return _provision_pcq_queue_type(
             name=name,
@@ -663,7 +672,6 @@ class MikroTikBinaryAdapter:
             rate_mbps=rate_mbps,
             limit_kib=limit_kib,
             total_limit_kib=total_limit_kib,
-            comment=comment,
             upsert=self._upsert_queue_type,
             read_rows=self.list_queue_types,
         )
@@ -1091,25 +1099,34 @@ class MikroTikRestAdapter:
         return self._request("GET", "/queue/type")
 
     def _upsert_queue_type(self, payload: dict[str, str]) -> None:
+        # `/queue type` has no `comment` property; never send it.
+        clean = {key: value for key, value in payload.items() if key != "comment"}
         rows = self.list_queue_types()
         existing = next(
             (
                 row
                 for row in rows
-                if isinstance(row, dict) and row.get("name") == payload["name"]
+                if isinstance(row, dict) and row.get("name") == clean.get("name")
             ),
             None,
         )
         if existing is not None:
             type_id = existing.get(".id") or existing.get("id")
             if type_id:
+                # `name` and `kind` are creation-only; the update sends just
+                # the classifier + PCQ limit/rate settings.
+                update = {
+                    key: value
+                    for key, value in clean.items()
+                    if key not in ("name", "kind")
+                }
                 self._request(
                     "PATCH",
                     f"/queue/type/{quote(str(type_id), safe='*')}",
-                    json=payload,
+                    json=update,
                 )
                 return
-        self._request("PUT", "/queue/type", json=payload)
+        self._request("PUT", "/queue/type", json=clean)
 
     def ensure_pcq_queue_type(
         self,
@@ -1119,7 +1136,6 @@ class MikroTikRestAdapter:
         rate_mbps: int,
         limit_kib: int,
         total_limit_kib: int,
-        comment: str | None = None,
     ) -> bool:
         return _provision_pcq_queue_type(
             name=name,
@@ -1127,7 +1143,6 @@ class MikroTikRestAdapter:
             rate_mbps=rate_mbps,
             limit_kib=limit_kib,
             total_limit_kib=total_limit_kib,
-            comment=comment,
             upsert=self._upsert_queue_type,
             read_rows=self.list_queue_types,
         )

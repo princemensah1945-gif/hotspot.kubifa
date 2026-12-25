@@ -123,7 +123,6 @@ class BranchQueueProvisioner:
                     rate_mbps=int(branch.pcq_download_rate),
                     limit_kib=PCQ_LIMIT_KIB,
                     total_limit_kib=int(branch.pcq_total_limit_kib),
-                    comment=f"hotspot.kubifa-pcq:{branch_id}:down",
                 )
                 up_ok = adapter.ensure_pcq_queue_type(
                     name=up_type,
@@ -131,7 +130,6 @@ class BranchQueueProvisioner:
                     rate_mbps=int(branch.pcq_upload_rate),
                     limit_kib=PCQ_LIMIT_KIB,
                     total_limit_kib=int(branch.pcq_total_limit_kib),
-                    comment=f"hotspot.kubifa-pcq:{branch_id}:up",
                 )
                 if not (down_ok and up_ok):
                     continue
