@@ -32,9 +32,11 @@ from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
 from app.radius.infrastructure.persistence.sqlalchemy.models import RadiusConfigModel
 from app.vouchers.domain.entities.voucher import VoucherStatus
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
-    TrialClaimModel,
     VoucherModel,
     VoucherTransactionModel,
+)
+from app.vouchers.infrastructure.persistence.sqlalchemy.trial_cap_stats import (
+    trial_cap_stats,
 )
 
 _SUCCESS = "SUCCESS"
@@ -182,48 +184,15 @@ class SqlAlchemyDashboardRepository:
     def free_trial_stats(
         self, *, start: datetime, end: datetime
     ) -> tuple[int, int]:
-        """Daily free-trial cap and today's claims, bucketed like enforcement.
+        """Daily free-trial cap and today's claims for the local day.
 
-        Enforcement counts claims per ``(plan_id, branch_id)`` inside the local
-        calendar day (`local_day_window(APP_TIMEZONE)`), so the card sums those
-        same buckets over the active FREE_TRIAL plans instead of counting every
-        claim row globally: `cap` is the sum of `trial_daily_cap`, `claims` is
-        today's claims in those buckets.
+        Delegates to `trial_cap_stats`, the same per-(plan, branch) buckets the
+        claim endpoint enforces and the Branch table projects: ACTIVE
+        FREE_TRIAL plans only, claims inside the local calendar-day window.
         """
-        plans = self._session.execute(
-            select(
-                PlanModel.id,
-                PlanModel.branch_id,
-                PlanModel.trial_daily_cap,
-            ).where(
-                PlanModel.plan_type == "FREE_TRIAL",
-                PlanModel.is_active.is_(True),
-            )
-        ).all()
-        if not plans:
-            return 0, 0
-        rows = self._session.execute(
-            select(
-                TrialClaimModel.plan_id,
-                TrialClaimModel.branch_id,
-                func.count(),
-            )
-            .where(
-                TrialClaimModel.plan_id.in_([int(plan.id) for plan in plans]),
-                TrialClaimModel.claimed_at >= start,
-                TrialClaimModel.claimed_at < end,
-            )
-            .group_by(TrialClaimModel.plan_id, TrialClaimModel.branch_id)
-        ).all()
-        claims_by_bucket = {
-            (int(plan_id), int(branch_id)): int(count)
-            for plan_id, branch_id, count in rows
-        }
-        cap = 0
-        claims = 0
-        for plan in plans:
-            cap += int(plan.trial_daily_cap or 0)
-            claims += claims_by_bucket.get((int(plan.id), int(plan.branch_id)), 0)
+        buckets = trial_cap_stats(self._session, start=start, end=end)
+        cap = sum(bucket.cap for bucket in buckets.values())
+        claims = sum(bucket.claims for bucket in buckets.values())
         return cap, claims
 
     def active_alert_counts(self) -> tuple[int, int]:

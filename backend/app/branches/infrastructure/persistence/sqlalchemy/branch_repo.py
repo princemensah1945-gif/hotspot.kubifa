@@ -9,9 +9,8 @@ id wins when a branch has several routers).
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import timedelta
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,10 +21,12 @@ from app.branches.domain.exceptions import (
     BranchNotFound,
 )
 from app.branches.infrastructure.persistence.sqlalchemy.models import BranchModel
+from app.core.config import get_settings
+from app.dashboard.domain.value_objects.dashboard_metrics import local_day_window
 from app.devices.infrastructure.persistence.sqlalchemy.models import DeviceModel
-from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
-from app.shared.clock import utcnow
-from app.vouchers.infrastructure.persistence.sqlalchemy.models import TrialClaimModel
+from app.vouchers.infrastructure.persistence.sqlalchemy.trial_cap_stats import (
+    trial_cap_stats,
+)
 
 # Device status -> branch status. UNREACHABLE is a real device state, so it is
 # surfaced as-is instead of being flattened to UNKNOWN.
@@ -197,44 +198,34 @@ class SqlAlchemyBranchRepository:
     def _trial_stats_for(
         self, branch_ids: Iterable[int]
     ) -> dict[int, tuple[str, int | None, int | None]]:
-        """Return `branch_id -> (status, claims_24h, daily_cap)` for free trials."""
+        """Return `branch_id -> (status, claims_today, daily_cap)` for free trials.
+
+        Uses the same definition as the Dashboard card and the claim endpoint
+        (`trial_cap_stats`): ACTIVE FREE_TRIAL plans only, local calendar day,
+        claims per (plan, branch) bucket. A disabled trial plan contributes
+        neither its cap nor its claims; a branch without any trial plan is
+        absent (rendered as unknown).
+        """
         ids = {
             int(branch_id) for branch_id in branch_ids if branch_id is not None
         }
         if not ids:
             return {}
-
-        since = utcnow() - timedelta(days=1)
-        plan_rows = self._session.execute(
-            select(
-                PlanModel.branch_id,
-                func.coalesce(func.sum(PlanModel.trial_daily_cap), 0),
-                func.max(case((PlanModel.is_active.is_(True), 1), else_=0)),
+        window = local_day_window(get_settings().app_timezone, days=1)
+        buckets = trial_cap_stats(
+            self._session,
+            start=window.start_utc,
+            end=window.end_utc,
+            branch_ids=ids,
+        )
+        return {
+            branch_id: (
+                "ACTIVE" if bucket.active else "INACTIVE",
+                bucket.claims,
+                bucket.cap,
             )
-            .where(
-                PlanModel.branch_id.in_(ids),
-                PlanModel.plan_type == "FREE_TRIAL",
-            )
-            .group_by(PlanModel.branch_id)
-        ).all()
-        claim_rows = self._session.execute(
-            select(TrialClaimModel.branch_id, func.count())
-            .where(
-                TrialClaimModel.branch_id.in_(ids),
-                TrialClaimModel.claimed_at >= since,
-            )
-            .group_by(TrialClaimModel.branch_id)
-        ).all()
-        claims = {int(branch_id): int(count) for branch_id, count in claim_rows}
-        stats: dict[int, tuple[str, int | None, int | None]] = {}
-        for branch_id, cap, active in plan_rows:
-            bid = int(branch_id)
-            stats[bid] = (
-                "ACTIVE" if int(active or 0) else "INACTIVE",
-                claims.get(bid, 0),
-                int(cap or 0),
-            )
-        return stats
+            for branch_id, bucket in buckets.items()
+        }
 
 
 def _hotspot_subnet_strings(raw: object) -> list[str]:

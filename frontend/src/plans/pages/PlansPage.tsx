@@ -62,29 +62,17 @@ export function PlansPage() {
       setSaveError(null)
       try {
         if (editing) {
+          // Send the whole form (minus `branch_id`, which the plan cannot
+          // move between branches - the API rejects unknown fields). A field
+          // whitelist here silently dropped trial_daily_cap, trial cooldown
+          // and after-trial policy from every edit.
+          const { branch_id: _branchId, ...patch } = input
           await planService.update(editing.id, {
-            name: input.name,
-            price_minor: input.price_minor,
-            billing_cycle: input.billing_cycle,
-            duration: input.duration,
-            upload_speed_mbps: input.upload_speed_mbps,
-            download_speed_mbps: input.download_speed_mbps,
-            max_devices: input.max_devices,
-            is_active: input.is_active,
-            plan_type: input.plan_type,
-            idle_timeout_minutes: input.idle_timeout_minutes,
-            data_limit_gb: input.data_limit_gb,
-            burst_enabled: input.burst_enabled,
-            burst_multiplier: input.burst_multiplier,
-            burst_upload_mbps: input.burst_upload_mbps,
-            burst_download_mbps: input.burst_download_mbps,
-            burst_threshold_upload_mbps: input.burst_threshold_upload_mbps,
-            burst_threshold_download_mbps: input.burst_threshold_download_mbps,
-            burst_time_seconds: input.burst_time_seconds,
-            fup_enabled: input.fup_enabled,
-            fup_trigger_gb: input.fup_trigger_gb,
-            fup_reduced_upload_mbps: input.fup_reduced_upload_mbps,
-            fup_reduced_download_mbps: input.fup_reduced_download_mbps,
+            ...patch,
+            // Not editable in the modal today; carry the plan's values so the
+            // PUT body stays complete when they become editable.
+            currency: input.currency ?? editing.currency,
+            expiry_days: input.expiry_days ?? editing.expiry_days,
           })
         } else {
           await planService.create(input)
