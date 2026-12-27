@@ -190,15 +190,11 @@ export function StatusPage() {
           },
           {
             label: 'Status',
-            value: `${statusLabel(session.status)} · ${
-              session.router_reachable ? 'live router' : 'router unreachable'
-            }`,
+            value: statusLabel(session.status),
           },
           {
             label: 'Last updated',
-            value: `${formatUpdated(session.last_updated)} · polling every ${
-              POLL_INTERVAL_MS / 1000
-            }s`,
+            value: formatUpdated(session.last_updated),
           },
         ]
 
@@ -236,7 +232,7 @@ export function StatusPage() {
               <>
                 <Link
                   to={portalPath}
-                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
                 >
                   Reconnect via Wi-Fi Portal
                 </Link>
@@ -260,12 +256,12 @@ export function StatusPage() {
                         setVoucherCode(event.target.value.toUpperCase())
                       }
                       placeholder="XXXX-XXXX-XXXXX"
-                      className="min-w-0 flex-1 rounded-xl border border-white/30 bg-black/40 px-3 py-2.5 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-xl border border-white/30 bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={isLookingUp || !voucherCode.trim()}
-                      className="inline-flex items-center justify-center rounded-xl border border-white/40 bg-white/15 px-4 py-2.5 text-xs font-bold uppercase tracking-[0.08em] text-white transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex items-center justify-center rounded-xl bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isLookingUp ? 'Checking...' : 'Check Balance'}
                     </button>
@@ -282,14 +278,14 @@ export function StatusPage() {
                 <button
                   type="button"
                   onClick={refresh}
-                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-black/60"
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-white/25"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   Try again
                 </button>
                 <Link
                   to={portalPath}
-                  className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+                  className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
                 >
                   Open portal
                 </Link>
@@ -305,7 +301,7 @@ export function StatusPage() {
             <button
               type="button"
               onClick={() => navigate(portalPath)}
-              className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-black/60"
+              className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-white/25"
             >
               Go to the portal
             </button>
@@ -346,7 +342,7 @@ export function StatusPage() {
 
             <Link
               to={portalPath}
-              className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+              className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
             >
               Buy Another Package
             </Link>
@@ -356,7 +352,7 @@ export function StatusPage() {
                 type="button"
                 onClick={handleLogout}
                 disabled={isLoggingOut}
-                className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-black/60 disabled:cursor-not-allowed disabled:opacity-60"
+                className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
                 {isLoggingOut ? 'Logging out...' : 'Log out'}
