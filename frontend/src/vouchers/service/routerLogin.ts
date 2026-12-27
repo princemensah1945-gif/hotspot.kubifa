@@ -51,6 +51,13 @@ export function parseAllowedRouterLoginUrl(raw: string): string {
   return url.toString()
 }
 
+/** Build the post-login /status URL, optionally carrying the handoff token. */
+export function buildStatusDestination(token?: string | null): string {
+  const url = new URL('/status', window.location.origin)
+  if (token) url.searchParams.set('token', token)
+  return url.toString()
+}
+
 /** Post the hotspot login form to the router and let it redirect to `dst`. */
 export function submitToRouter(
   loginUrl: string,

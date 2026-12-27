@@ -76,6 +76,11 @@ def public_session_identity_key(identity: str) -> str:
     return f"rl:public:session:identity:{identity}"
 
 
+def public_session_lookup_key(code: str) -> str:
+    normalised = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    return f"rl:public:session:lookup:{normalised or 'empty'}"
+
+
 def _header_value(headers: Mapping[str, str], name: str) -> str | None:
     target = name.lower()
     for key, value in headers.items():

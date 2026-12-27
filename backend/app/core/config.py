@@ -85,7 +85,10 @@ class Settings(BaseSettings):
     # so SameSite=Lax is required for the top-level GET navigation to send it.
     # Host-only by default (hotspot.kubifa.com); set CUSTOMER_COOKIE_DOMAIN
     # (e.g. .kubifa.com) only when the portal runs on a sibling subdomain.
-    customer_session_ttl_seconds: int = Field(default=30 * 24 * 3600)
+    customer_cookie_ttl_seconds: int = Field(default=30 * 24 * 3600)
+    # Backwards-compatible env name; used only when the newer fallback is left
+    # at its default.
+    customer_session_ttl_seconds: int | None = Field(default=None)
     customer_cookie_secure: bool | None = Field(default=None)
     customer_cookie_samesite: Literal["lax", "strict", "none"] = Field(
         default="lax"
@@ -302,6 +305,15 @@ class Settings(BaseSettings):
         return domain or None
 
     @property
+    def resolved_customer_cookie_ttl_seconds(self) -> int:
+        default = 30 * 24 * 3600
+        if self.customer_cookie_ttl_seconds != default:
+            return int(self.customer_cookie_ttl_seconds)
+        if self.customer_session_ttl_seconds is not None:
+            return int(self.customer_session_ttl_seconds)
+        return int(self.customer_cookie_ttl_seconds)
+
+    @property
     def resolved_radius_secret(self) -> str:
         """RADIUS_SECRET when set, otherwise the shared FreeRADIUS secret."""
         return (self.radius_secret or self.radius_shared_secret or "").strip()
@@ -407,8 +419,13 @@ class Settings(BaseSettings):
                 "Customer SameSite=None requires a secure cookie; set "
                 "CUSTOMER_COOKIE_SECURE=true."
             )
-        if self.customer_session_ttl_seconds <= 0:
-            raise ValueError("CUSTOMER_SESSION_TTL_SECONDS must be positive.")
+        if self.customer_cookie_ttl_seconds <= 0 or (
+            self.customer_session_ttl_seconds is not None
+            and self.customer_session_ttl_seconds <= 0
+        ):
+            raise ValueError(
+                "CUSTOMER_COOKIE_TTL_SECONDS must be positive."
+            )
         if (
             self.login_rate_limit_attempts <= 0
             or self.login_rate_limit_window_seconds <= 0

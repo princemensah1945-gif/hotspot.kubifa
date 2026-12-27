@@ -48,6 +48,7 @@ export interface HandoffResponse {
   username: string
   password: string
   router_login_url: string | null
+  status_token?: string | null
 }
 
 export interface PaymentStatusResponse {

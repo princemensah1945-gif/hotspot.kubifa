@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from app.plans.domain.repositories.plan_repository import PlanRepository
@@ -117,7 +116,7 @@ class ProcessPaymentWebhook:
             self._ledger.release(reference)
             raise
 
-        sms_sent = self._send_sms(notification, plan.name, voucher.code.formatted, voucher.expires_at)
+        sms_sent = self._send_sms(notification, plan.name, voucher)
         return ProcessPaymentWebhookResult(
             status="processed",
             voucher_code=voucher.code.formatted,
@@ -130,8 +129,7 @@ class ProcessPaymentWebhook:
         self,
         notification: "PaymentNotification",
         plan_name: str,
-        code: str,
-        expires_at: datetime | None,
+        voucher,
     ) -> bool:
         phone = (notification.phone or "").strip()
         if not phone:
@@ -143,9 +141,17 @@ class ProcessPaymentWebhook:
         try:
             self._sms.send_voucher_code(
                 phone=phone,
-                code=code,
+                code=voucher.code.formatted,
                 plan_name=plan_name,
-                expires_at=expires_at,
+                expires_at=voucher.expires_at,
+                voucher_id=voucher.id,
+                branch_id=voucher.branch_id,
+                mac_address=(
+                    str(voucher.active_mac)
+                    if voucher.active_mac is not None
+                    else None
+                ),
+                duration_seconds=voucher.duration_seconds,
             )
         except Exception:
             # Internet access must not depend on the SMS provider being up.

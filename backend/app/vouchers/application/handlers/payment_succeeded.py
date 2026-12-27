@@ -99,6 +99,14 @@ class VoucherPaymentSucceededHandler:
                 code=voucher.code.formatted,
                 plan_name=plan.name,
                 expires_at=voucher.expires_at,
+                voucher_id=voucher.id,
+                branch_id=voucher.branch_id,
+                mac_address=(
+                    str(voucher.active_mac)
+                    if voucher.active_mac is not None
+                    else None
+                ),
+                duration_seconds=voucher.duration_seconds,
             )
         except Exception:
             # Internet access must not depend on the SMS provider being up.

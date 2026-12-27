@@ -22,6 +22,7 @@ import {
   type PublicPlan,
 } from '@/plans/service/publicPlanService'
 import {
+  buildStatusDestination,
   parseAllowedRouterLoginUrl,
   submitToRouter,
 } from '@/vouchers/service/routerLogin'
@@ -55,7 +56,7 @@ async function connectVoucherToRouter(
     loginUrl,
     handoff.username,
     handoff.password,
-    new URL('/status', window.location.origin).toString(),
+    buildStatusDestination(handoff.status_token),
   )
 }
 

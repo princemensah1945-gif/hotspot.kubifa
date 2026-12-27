@@ -59,12 +59,18 @@ from app.plans.presentation.http.plan_router import get_plan_repository
 from app.shared.customer_auth import (
     CUSTOMER_SESSION_COOKIE,
     customer_token_failure_reason,
+    customer_token_is_read_only,
     issue_customer_token,
     issue_payment_return_token,
     issue_portal_context_token,
+    issue_status_handoff_token,
+    set_customer_session_cookie,
     verify_customer_token,
     verify_payment_return_token,
     verify_portal_context_token,
+    voucher_session_duration_seconds,
+    voucher_session_expiry,
+    voucher_session_ttl_seconds,
 )
 from app.shared.clock import utcnow
 from app.shared.persistence.dependencies import get_db
@@ -375,18 +381,10 @@ def _resolve_router_id(devices, branch_id: int) -> int | None:
     return int(chosen.id) if getattr(chosen, "id", None) is not None else None
 
 
-def _set_customer_session_cookie(response: Response, token: str) -> None:
-    settings = get_settings()
-    response.set_cookie(
-        key=CUSTOMER_SESSION_COOKIE,
-        value=token,
-        max_age=settings.customer_session_ttl_seconds,
-        httponly=True,
-        secure=settings.resolved_customer_cookie_secure,
-        samesite=settings.customer_cookie_samesite,
-        path="/",
-        domain=settings.resolved_customer_cookie_domain,
-    )
+def _set_customer_session_cookie(
+    response: Response, token: str, *, max_age: int | None = None
+) -> None:
+    set_customer_session_cookie(response, token, max_age=max_age)
 
 
 def _issue_portal_session(
@@ -408,15 +406,35 @@ def _issue_portal_session(
         expires_at=now + timedelta(minutes=10),
     )
     settings = get_settings()
+    voucher = None
+    getter = getattr(vouchers, "get", None) or getattr(
+        vouchers, "get_by_id", None
+    )
+    if getter is not None:
+        try:
+            voucher = getter(voucher_id)
+        except Exception:  # noqa: BLE001 - fallback TTL must not block sale
+            voucher = None
+    ttl = (
+        voucher_session_ttl_seconds(
+            voucher,
+            now=now,
+            fallback_seconds=settings.resolved_customer_cookie_ttl_seconds,
+        )
+        if voucher is not None
+        else settings.resolved_customer_cookie_ttl_seconds
+    )
+    if ttl <= 0:
+        ttl = settings.resolved_customer_cookie_ttl_seconds
     session_token = issue_customer_token(
         voucher_id=voucher_id,
         mac=str(mac),
         branch_id=branch_id,
         router_id=router_id,
         client_ip=_client_ip(request) if request is not None else None,
-        ttl_seconds=settings.customer_session_ttl_seconds,
+        ttl_seconds=ttl,
     )
-    _set_customer_session_cookie(response, session_token)
+    _set_customer_session_cookie(response, session_token, max_age=ttl)
     return handoff_token
 
 
@@ -514,6 +532,7 @@ class HandoffResponse(BaseModel):
     username: str
     password: str
     router_login_url: str | None = None
+    status_token: str | None = None
 
 
 class WebhookResponse(BaseModel):
@@ -1280,7 +1299,7 @@ def verify_trial_otp(
 def handoff(
     payload: HandoffRequest,
     request: Request,
-    response: Response,
+    response: Response = None,  # type: ignore[assignment]
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     branches: BranchRepository = Depends(get_branch_repository),
     devices=Depends(get_device_repository),
@@ -1296,6 +1315,10 @@ def handoff(
             _client_ip(request),
         )
         raise HTTPException(status_code=401, detail="Customer session required.")
+    if customer_token_is_read_only(session):
+        raise HTTPException(
+            status_code=403, detail="Read-only status sessions cannot connect devices."
+        )
     issued_ip = session.get("ip")
     client_ip = _client_ip(request)
     if issued_ip and client_ip and str(issued_ip) != str(client_ip):
@@ -1363,19 +1386,40 @@ def handoff(
         adapter_factory=adapter_factory,
     )
     settings = get_settings()
-    _set_customer_session_cookie(
-        response,
-        issue_customer_token(
-            voucher_id=int(voucher.id or session.get("voucher_id") or 0),
-            mac=active_mac or session_mac,
-            branch_id=int(voucher.branch_id),
-            router_id=session.get("router_id"),
-            client_ip=_client_ip(request),
-            ttl_seconds=settings.customer_session_ttl_seconds,
-        ),
+    now = utcnow()
+    ttl = voucher_session_ttl_seconds(
+        voucher,
+        now=now,
+        fallback_seconds=settings.resolved_customer_cookie_ttl_seconds,
+    )
+    if ttl <= 0:
+        ttl = settings.resolved_customer_cookie_ttl_seconds
+    if response is not None:
+        _set_customer_session_cookie(
+            response,
+            issue_customer_token(
+                voucher_id=int(voucher.id or session.get("voucher_id") or 0),
+                mac=active_mac or session_mac,
+                branch_id=int(voucher.branch_id),
+                router_id=session.get("router_id"),
+                client_ip=_client_ip(request),
+                ttl_seconds=ttl,
+            ),
+            max_age=ttl,
+        )
+    status_token = issue_status_handoff_token(
+        voucher_id=int(voucher.id or session.get("voucher_id") or 0),
+        voucher_code=voucher.code.value,
+        mac=active_mac or session_mac,
+        branch_id=int(voucher.branch_id),
+        router_id=session.get("router_id"),
+        expires_at=voucher_session_expiry(voucher),
+        duration_seconds=voucher_session_duration_seconds(voucher),
+        now=now,
     )
     return HandoffResponse(
         username=voucher.radius_username or voucher.code.value,
         password=voucher.radius_password or "",
         router_login_url=login_url,
+        status_token=status_token,
     )

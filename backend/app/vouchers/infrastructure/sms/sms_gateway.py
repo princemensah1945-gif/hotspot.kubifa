@@ -13,8 +13,10 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Protocol
+from urllib.parse import quote
 
 from app.core.config import Settings, get_settings
+from app.shared.customer_auth import issue_status_view_token
 from app.sms.infrastructure.smsonlinegh_adapter import SmsOnlineGhAdapter
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,10 @@ class SmsGateway(Protocol):
         code: str,
         plan_name: str,
         expires_at: datetime | None = None,
+        voucher_id: int | None = None,
+        branch_id: int | None = None,
+        mac_address: str | None = None,
+        duration_seconds: int | None = None,
     ) -> None: ...
 
     def send_otp(
@@ -39,8 +45,29 @@ class SmsGateway(Protocol):
     ) -> None: ...
 
 
-def _status_url(settings: Settings) -> str:
-    return f"{settings.portal_base_url.rstrip('/')}/status"
+def _status_url(
+    settings: Settings,
+    *,
+    code: str | None = None,
+    voucher_id: int | None = None,
+    branch_id: int | None = None,
+    mac_address: str | None = None,
+    expires_at: datetime | None = None,
+    duration_seconds: int | None = None,
+) -> str:
+    base = f"{settings.portal_base_url.rstrip('/')}/status"
+    if not (voucher_id and branch_id and mac_address and code):
+        return base
+    token = issue_status_view_token(
+        voucher_id=int(voucher_id),
+        voucher_code=code,
+        mac=mac_address,
+        branch_id=int(branch_id),
+        expires_at=expires_at,
+        duration_seconds=duration_seconds,
+        fallback_seconds=settings.resolved_customer_cookie_ttl_seconds,
+    )
+    return f"{base}?t={quote(token, safe='')}"
 
 
 def _message(
@@ -73,6 +100,10 @@ class LoggingSmsGateway:
         code: str,
         plan_name: str,
         expires_at: datetime | None = None,
+        voucher_id: int | None = None,
+        branch_id: int | None = None,
+        mac_address: str | None = None,
+        duration_seconds: int | None = None,
     ) -> None:
         if self._settings.is_production:
             raise SmsDeliveryError(
@@ -85,7 +116,15 @@ class LoggingSmsGateway:
                 code=code,
                 plan_name=plan_name,
                 expires_at=expires_at,
-                status_url=_status_url(self._settings),
+                status_url=_status_url(
+                    self._settings,
+                    code=code,
+                    voucher_id=voucher_id,
+                    branch_id=branch_id,
+                    mac_address=mac_address,
+                    expires_at=expires_at,
+                    duration_seconds=duration_seconds,
+                ),
             ),
         )
 
@@ -128,6 +167,10 @@ class HttpSmsGateway:
         code: str,
         plan_name: str,
         expires_at: datetime | None = None,
+        voucher_id: int | None = None,
+        branch_id: int | None = None,
+        mac_address: str | None = None,
+        duration_seconds: int | None = None,
     ) -> None:
         self._deliver(
             phone=phone,
@@ -135,7 +178,15 @@ class HttpSmsGateway:
                 code=code,
                 plan_name=plan_name,
                 expires_at=expires_at,
-                status_url=_status_url(self._settings),
+                status_url=_status_url(
+                    self._settings,
+                    code=code,
+                    voucher_id=voucher_id,
+                    branch_id=branch_id,
+                    mac_address=mac_address,
+                    expires_at=expires_at,
+                    duration_seconds=duration_seconds,
+                ),
             ),
         )
 

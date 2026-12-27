@@ -1,5 +1,5 @@
 import { LogOut, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { readLastPortalBranch } from '@/plans/service/portalBranch'
@@ -8,6 +8,8 @@ import {
   formatBytes,
   formatSeconds,
   publicSessionService,
+  sessionErrorMessage,
+  voucherLookupErrorMessage,
   type CustomerSession,
   type CustomerSessionStatus,
 } from '@/sessions/service/publicSessionService'
@@ -67,25 +69,83 @@ export function StatusPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const macHint = searchParams.get('mac') ?? null
+  const urlStatusToken = searchParams.get('token') ?? searchParams.get('t')
   const branchParam = Number(searchParams.get('branch_id'))
   const branchIdHint =
     Number.isInteger(branchParam) && branchParam > 0
       ? branchParam
       : readLastPortalBranch()
-  const { session, isLoading, error, errorStatus, refresh } = usePublicSession(
-    macHint,
-    { pollIntervalMs: POLL_INTERVAL_MS },
-  )
+  const [exchangeReady, setExchangeReady] = useState(!urlStatusToken)
+  const [exchangeError, setExchangeError] = useState<string | null>(null)
+  const [voucherCode, setVoucherCode] = useState('')
+  const [isLookingUp, setIsLookingUp] = useState(false)
+  const [lookupError, setLookupError] = useState<string | null>(null)
+  const {
+    session,
+    isLoading: isSessionLoading,
+    error: sessionError,
+    errorStatus,
+    refresh,
+  } = usePublicSession(macHint, {
+    pollIntervalMs: POLL_INTERVAL_MS,
+    enabled: exchangeReady,
+  })
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!urlStatusToken) return
+    let cancelled = false
+    setExchangeReady(false)
+    setExchangeError(null)
+    publicSessionService
+      .exchange(urlStatusToken)
+      .then(() => {
+        if (cancelled) return
+        window.history.replaceState({}, '', '/status')
+        setExchangeReady(true)
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return
+        window.history.replaceState({}, '', '/status')
+        setExchangeError(sessionErrorMessage(cause))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [urlStatusToken])
 
   const portalPath = session?.branch_id
     ? `/b/${session.branch_id}`
     : branchIdHint
       ? `/b/${branchIdHint}`
       : '/'
-  const authError = errorStatus === 401 || errorStatus === 403
+  const error = exchangeError ?? sessionError
+  const effectiveErrorStatus = exchangeError ? 401 : errorStatus
+  const authError = effectiveErrorStatus === 401 || effectiveErrorStatus === 403
+  const isLoading = exchangeReady ? isSessionLoading : !exchangeError
 
+  async function handleVoucherLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const code = voucherCode.trim()
+    if (!code || isLookingUp) return
+    setIsLookingUp(true)
+    setLookupError(null)
+    try {
+      await publicSessionService.lookup(code)
+      setVoucherCode('')
+      setExchangeError(null)
+      if (exchangeReady) {
+        refresh()
+      } else {
+        setExchangeReady(true)
+      }
+    } catch (cause: unknown) {
+      setLookupError(voucherLookupErrorMessage(cause))
+    } finally {
+      setIsLookingUp(false)
+    }
+  }
   async function handleLogout() {
     if (isLoggingOut) return
     setIsLoggingOut(true)
@@ -144,6 +204,7 @@ export function StatusPage() {
 
   const canLogout =
     session !== null &&
+    !session.read_only &&
     (session.status === 'ACTIVE' ||
       session.status === 'UNKNOWN' ||
       session.status === 'DISCONNECTED')
@@ -172,12 +233,50 @@ export function StatusPage() {
               {error}
             </p>
             {authError ? (
-              <Link
-                to={portalPath}
-                className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
-              >
-                Reconnect via Wi-Fi portal
-              </Link>
+              <>
+                <Link
+                  to={portalPath}
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+                >
+                  Reconnect via Wi-Fi Portal
+                </Link>
+                <form
+                  onSubmit={handleVoucherLookup}
+                  className="mt-6 rounded-2xl border border-white/20 bg-black/30 p-4 backdrop-blur"
+                >
+                  <label
+                    htmlFor="status-voucher-code"
+                    className="block text-xs font-semibold uppercase tracking-[0.08em] text-white/75"
+                  >
+                    Enter Voucher Code to Check Balance
+                  </label>
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id="status-voucher-code"
+                      type="text"
+                      autoComplete="off"
+                      value={voucherCode}
+                      onChange={(event) =>
+                        setVoucherCode(event.target.value.toUpperCase())
+                      }
+                      placeholder="XXXX-XXXX-XXXXX"
+                      className="min-w-0 flex-1 rounded-xl border border-white/30 bg-black/40 px-3 py-2.5 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isLookingUp || !voucherCode.trim()}
+                      className="inline-flex items-center justify-center rounded-xl border border-white/40 bg-white/15 px-4 py-2.5 text-xs font-bold uppercase tracking-[0.08em] text-white transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isLookingUp ? 'Checking...' : 'Check Balance'}
+                    </button>
+                  </div>
+                  {lookupError ? (
+                    <p role="alert" className="mt-3 text-xs text-amber-200">
+                      {lookupError}
+                    </p>
+                  ) : null}
+                </form>
+              </>
             ) : (
               <>
                 <button

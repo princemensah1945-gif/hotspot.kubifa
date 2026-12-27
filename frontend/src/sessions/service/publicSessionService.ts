@@ -36,6 +36,7 @@ export interface CustomerSession {
   live: boolean
   router_reachable: boolean
   last_updated: string | null
+  read_only?: boolean
 }
 
 export interface LogoutResponse {
@@ -52,6 +53,26 @@ export const publicSessionService = {
       : ''
     return apiFetch<CustomerSession>(`/public/session${query}`, {
       signal,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  /** Exchange a redirect/SMS status token for the plan-duration cookie. */
+  exchange(token: string): Promise<CustomerSession> {
+    return apiFetch<CustomerSession>('/public/session/exchange', {
+      method: 'POST',
+      body: { token },
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  /** Restore a session cookie from a voucher code. */
+  lookup(voucherCode: string): Promise<CustomerSession> {
+    return apiFetch<CustomerSession>('/public/session/lookup', {
+      method: 'POST',
+      body: { voucher_code: voucherCode },
       authRetry: false,
       notifyUnauthorized: false,
     })
@@ -83,6 +104,19 @@ export function sessionErrorMessage(error: unknown): string {
 
 export function sessionErrorStatus(error: unknown): number | null {
   return error instanceof ApiError ? error.status : null
+}
+
+export function voucherLookupErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 404) {
+      return 'Voucher code was not found or is not active.'
+    }
+    if (error.status === 429) {
+      return 'Too many attempts. Please try again shortly.'
+    }
+    return error.message
+  }
+  return 'Could not check that voucher code. Please try again.'
 }
 
 export function isSessionAuthError(error: unknown): boolean {

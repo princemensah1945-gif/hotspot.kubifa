@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ApiError } from '@/core/api/client'
 import { styles } from '@/core/global_theme/styles'
 import {
+  buildStatusDestination,
   parseAllowedRouterLoginUrl,
   submitToRouter,
 } from '@/vouchers/service/routerLogin'
@@ -104,8 +105,8 @@ export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
    * Always build the post-login destination on the portal origin; never trust
    * `dst` or any other URL supplied in the public query string.
    */
-  function statusDestination(): string {
-    return new URL('/status', window.location.origin).toString()
+  function statusDestination(handoffToken?: string | null): string {
+    return buildStatusDestination(handoffToken)
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -136,7 +137,7 @@ export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
         loginUrl,
         handoff.username,
         handoff.password,
-        statusDestination(),
+        statusDestination(handoff.status_token),
       )
     } catch (cause) {
       const cooldown = redeemCooldownSeconds(cause)

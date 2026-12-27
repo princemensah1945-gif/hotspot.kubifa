@@ -43,19 +43,30 @@ from app.sessions.presentation.http.session_router import (
 from app.shared.customer_auth import (
     CUSTOMER_SESSION_COOKIE,
     customer_token_failure_reason,
+    customer_token_is_read_only,
+    issue_customer_token,
+    set_customer_session_cookie,
     verify_customer_token,
+    verify_status_exchange_token,
+    voucher_session_expiry,
+    voucher_session_ttl_seconds,
 )
-from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
-from app.vouchers.presentation.http.voucher_router import get_voucher_repository
+from app.shared.clock import utcnow
 from app.shared.rate_limiter import (
     RateLimiter,
     RateLimitExceeded,
     RateLimitPolicy,
     public_session_identity_key,
     public_session_ip_key,
+    public_session_lookup_key,
     resolve_client_ip,
 )
+from app.vouchers.domain.entities.voucher import VoucherStatus
+from app.vouchers.domain.exceptions import VoucherCodeInvalid
 from app.vouchers.domain.value_objects.mac_address import MacAddress
+from app.vouchers.domain.value_objects.voucher_code import VoucherCode
+from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
+from app.vouchers.presentation.http.voucher_router import get_voucher_repository
 
 router = APIRouter(prefix="/public", tags=["public-session"])
 logger = logging.getLogger(__name__)
@@ -175,6 +186,7 @@ class CustomerSessionResponse(BaseModel):
     live: bool = False
     router_reachable: bool = False
     last_updated: datetime | None = None
+    read_only: bool = False
 
 
 class LogoutRequest(BaseModel):
@@ -186,6 +198,18 @@ class LogoutRequest(BaseModel):
 
 class LogoutResponse(BaseModel):
     kicked: bool
+
+
+class SessionExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    token: str = Field(min_length=8, max_length=4096)
+
+
+class SessionLookupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    voucher_code: str = Field(min_length=1, max_length=64)
 
 
 # ----------------------------------------------------------------- routes ---
@@ -296,32 +320,227 @@ def _session_mac(session: dict) -> MacAddress:
         ) from exc
 
 
-@router.get(
-    "/session",
-    response_model=CustomerSessionResponse,
-    dependencies=[Depends(enforce_session_rate_limit)],
-    summary="The customer's current voucher session (plan, usage, remaining)",
-)
-def customer_session(
+def _require_full_session(session: dict) -> None:
+    if customer_token_is_read_only(session):
+        logger.warning(
+            "public_session_binding_rejected reason=READ_ONLY "
+            "voucher_id=%s branch_id=%s",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+        )
+        raise HTTPException(
+            status_code=403, detail="Customer session is read-only."
+        )
+
+
+def _normalise_voucher_code(value: object) -> str:
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
+
+
+def _voucher_code_value(voucher: object) -> str:
+    code = getattr(voucher, "code", None)
+    raw = getattr(code, "value", None)
+    return str(raw if raw is not None else code or "")
+
+
+def _voucher_is_active(voucher: object, now: datetime) -> bool:
+    status = str(getattr(voucher, "status", "") or "").upper()
+    if status not in {VoucherStatus.USED.value, VoucherStatus.IN_USE.value}:
+        return False
+    expiry = voucher_session_expiry(voucher)
+    if expiry is not None and expiry <= now:
+        return False
+    return True
+
+
+def _get_voucher_by_id(vouchers, voucher_id: int):  # noqa: ANN201
+    getter = getattr(vouchers, "get", None) or getattr(
+        vouchers, "get_by_id", None
+    )
+    return getter(voucher_id) if getter is not None else None
+
+
+def _default_router_id(devices, branch_id: int) -> int | None:
+    try:
+        items, _ = devices.list(
+            branch_id=branch_id,
+            status=None,
+            search=None,
+            offset=0,
+            limit=50,
+        )
+    except Exception:  # noqa: BLE001 - lookup can proceed without router binding
+        return None
+    if not items:
+        return None
+    active = [
+        item
+        for item in items
+        if str(getattr(item, "status", "") or "").upper() == "ACTIVE"
+    ]
+    chosen = (active or list(items))[0]
+    device_id = getattr(chosen, "id", None)
+    return int(device_id) if device_id is not None else None
+
+
+def _enforce_lookup_rate_limit(
+    request: Request, limiter: RateLimiter, voucher_code: str
+) -> None:
+    settings = get_settings()
+    if not settings.public_rate_limit_enabled:
+        return
+    result = limiter.consume(
+        [
+            public_session_ip_key(_client_ip(request)),
+            public_session_lookup_key(voucher_code),
+        ],
+        policy=RateLimitPolicy(
+            limit=settings.public_redeem_rate_limit_attempts,
+            window_seconds=settings.public_rate_limit_window_seconds,
+        ),
+        fail_closed=False,
+    )
+    if not result.allowed:
+        raise RateLimitExceeded(
+            retry_after=result.retry_after,
+            message="Too many attempts. Please try again shortly.",
+        )
+
+
+def _exchange_token_to_session(
+    *,
     request: Request,
     response: Response,
-    mac_address: str | None = Query(default=None, max_length=32),
-    handler: GetCustomerSessionHandler = Depends(get_customer_session_handler),
-    devices=Depends(get_device_repository),
-    limiter: RateLimiter = Depends(get_rate_limiter),
+    token: str,
+    vouchers,
+    now: datetime,
+) -> dict:
+    payload, scope, reason = verify_status_exchange_token(token)
+    if payload is None:
+        logger.warning(
+            "public_session_exchange_rejected reason=%s path=%s client_ip=%s",
+            reason,
+            request.url.path,
+            _client_ip(request),
+        )
+        raise HTTPException(
+            status_code=401, detail="Session token is invalid or expired."
+        )
+    try:
+        voucher_id = int(payload.get("voucher_id") or 0)
+    except (TypeError, ValueError):
+        voucher_id = 0
+    voucher = (
+        _get_voucher_by_id(vouchers, voucher_id) if voucher_id > 0 else None
+    )
+    if voucher is None or not _voucher_is_active(voucher, now):
+        logger.warning(
+            "public_session_exchange_rejected reason=VOUCHER_INACTIVE "
+            "voucher_id=%s branch_id=%s path=%s",
+            voucher_id,
+            payload.get("branch_id"),
+            request.url.path,
+        )
+        raise HTTPException(
+            status_code=401, detail="Session token is no longer active."
+        )
+    try:
+        voucher_branch = int(voucher.branch_id)
+        token_branch = int(payload.get("branch_id") or 0)
+    except (TypeError, ValueError, AttributeError):
+        logger.warning(
+            "public_session_exchange_rejected reason=BRANCH_INVALID "
+            "voucher_id=%s path=%s",
+            voucher_id,
+            request.url.path,
+        )
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    if token_branch and token_branch != voucher_branch:
+        logger.warning(
+            "public_session_exchange_rejected reason=BRANCH_MISMATCH "
+            "voucher_id=%s token_branch_id=%s voucher_branch_id=%s",
+            voucher_id,
+            token_branch,
+            voucher_branch,
+        )
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    token_code = _normalise_voucher_code(payload.get("voucher_code"))
+    voucher_code = _normalise_voucher_code(_voucher_code_value(voucher))
+    if token_code and voucher_code and token_code != voucher_code:
+        logger.warning(
+            "public_session_exchange_rejected reason=CODE_MISMATCH "
+            "voucher_id=%s",
+            voucher_id,
+        )
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    active_mac = str(getattr(voucher, "active_mac", "") or "")
+    token_mac = str(payload.get("mac") or "")
+    if token_mac and active_mac and token_mac.upper() != active_mac.upper():
+        logger.warning(
+            "public_session_exchange_rejected reason=MAC_MISMATCH "
+            "voucher_id=%s",
+            voucher_id,
+        )
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    try:
+        mac = MacAddress(active_mac or token_mac)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "public_session_exchange_rejected reason=MAC_INVALID "
+            "voucher_id=%s",
+            voucher_id,
+        )
+        raise HTTPException(status_code=401, detail="Session token is invalid.") from exc
+    ttl = voucher_session_ttl_seconds(
+        voucher,
+        now=now,
+        fallback_seconds=get_settings().resolved_customer_cookie_ttl_seconds,
+    )
+    if ttl <= 0:
+        logger.warning(
+            "public_session_exchange_rejected reason=PLAN_EXPIRED "
+            "voucher_id=%s",
+            voucher_id,
+        )
+        raise HTTPException(
+            status_code=401, detail="Session token is no longer active."
+        )
+    router_value = payload.get("router_id")
+    try:
+        router_id = int(router_value) if router_value is not None else None
+    except (TypeError, ValueError):
+        router_id = None
+    cookie_token = issue_customer_token(
+        voucher_id=voucher_id,
+        mac=mac.value,
+        branch_id=voucher_branch,
+        router_id=router_id,
+        client_ip=_client_ip(request),
+        ttl_seconds=ttl,
+        scope=scope or "full",
+    )
+    set_customer_session_cookie(response, cookie_token, max_age=ttl)
+    session = verify_customer_token(cookie_token)
+    if session is None:
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    return session
+
+
+def _build_customer_session_response(
+    *,
+    request: Request,
+    session: dict,
+    handler: GetCustomerSessionHandler,
+    devices,
+    limiter: RateLimiter,
+    mac_address: str | None = None,
 ) -> CustomerSessionResponse:
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
-    session = _require_customer_session(request)
     _enforce_session_identity_rate_limit(limiter, session)
     mac = _session_mac(session)
     if mac_address is not None:
         mac = MacAddress(mac_address)  # 400 when malformed
-        _verify_binding(request, session, mac)
-    else:
-        _verify_binding(request, session, mac)
+    _verify_binding(request, session, mac)
     _verify_router_binding(devices, session)
-
     dto = handler.handle(int(session.get("voucher_id") or 0), mac.value)
     if dto.branch_id is not None and int(session.get("branch_id") or 0) != int(
         dto.branch_id
@@ -334,7 +553,171 @@ def customer_session(
             dto.branch_id,
         )
         raise HTTPException(status_code=403, detail="Session branch mismatch.")
-    return CustomerSessionResponse.model_validate(dto)
+    result = CustomerSessionResponse.model_validate(dto)
+    result.read_only = customer_token_is_read_only(session)
+    return result
+
+
+@router.get(
+    "/session",
+    response_model=CustomerSessionResponse,
+    dependencies=[Depends(enforce_session_rate_limit)],
+    summary="The customer's current voucher session (plan, usage, remaining)",
+)
+def customer_session(
+    request: Request,
+    response: Response,
+    mac_address: str | None = Query(default=None, max_length=32),
+    token: str | None = Query(default=None, max_length=4096),
+    t: str | None = Query(default=None, max_length=4096),
+    handler: GetCustomerSessionHandler = Depends(get_customer_session_handler),
+    devices=Depends(get_device_repository),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+    vouchers=Depends(get_voucher_repository),
+) -> CustomerSessionResponse:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    cookie_session = verify_customer_token(
+        request.cookies.get(CUSTOMER_SESSION_COOKIE)
+    )
+    if cookie_session is not None:
+        session = cookie_session
+    else:
+        exchange_token = token or t
+        if exchange_token:
+            session = _exchange_token_to_session(
+                request=request,
+                response=response,
+                token=exchange_token,
+                vouchers=vouchers,
+                now=utcnow(),
+            )
+        else:
+            session = _require_customer_session(request)
+    return _build_customer_session_response(
+        request=request,
+        session=session,
+        handler=handler,
+        devices=devices,
+        limiter=limiter,
+        mac_address=mac_address,
+    )
+
+
+@router.post(
+    "/session/exchange",
+    response_model=CustomerSessionResponse,
+    dependencies=[Depends(enforce_session_rate_limit)],
+    summary="Exchange a redirect/SMS status token for a plan-duration session cookie",
+)
+def exchange_session(
+    payload: SessionExchangeRequest,
+    request: Request,
+    response: Response,
+    handler: GetCustomerSessionHandler = Depends(get_customer_session_handler),
+    devices=Depends(get_device_repository),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+    vouchers=Depends(get_voucher_repository),
+) -> CustomerSessionResponse:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    session = _exchange_token_to_session(
+        request=request,
+        response=response,
+        token=payload.token,
+        vouchers=vouchers,
+        now=utcnow(),
+    )
+    return _build_customer_session_response(
+        request=request,
+        session=session,
+        handler=handler,
+        devices=devices,
+        limiter=limiter,
+    )
+
+
+@router.post(
+    "/session/lookup",
+    response_model=CustomerSessionResponse,
+    dependencies=[Depends(enforce_session_rate_limit)],
+    summary="Restore a session cookie from a valid voucher code",
+)
+def lookup_session(
+    payload: SessionLookupRequest,
+    request: Request,
+    response: Response,
+    handler: GetCustomerSessionHandler = Depends(get_customer_session_handler),
+    devices=Depends(get_device_repository),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+    vouchers=Depends(get_voucher_repository),
+) -> CustomerSessionResponse:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    _enforce_lookup_rate_limit(request, limiter, payload.voucher_code)
+    try:
+        canonical = VoucherCode(payload.voucher_code).value
+    except VoucherCodeInvalid as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Voucher code was not found or is not active.",
+        ) from exc
+    now = utcnow()
+    voucher = vouchers.get_by_code(canonical)
+    if voucher is None or not _voucher_is_active(voucher, now):
+        logger.warning(
+            "public_session_lookup_rejected reason=VOUCHER_INACTIVE "
+            "path=%s client_ip=%s",
+            request.url.path,
+            _client_ip(request),
+        )
+        raise HTTPException(
+            status_code=404,
+            detail="Voucher code was not found or is not active.",
+        )
+    active_mac = str(getattr(voucher, "active_mac", "") or "")
+    try:
+        mac = MacAddress(active_mac)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "public_session_lookup_rejected reason=MAC_MISSING voucher_id=%s",
+            voucher.id,
+        )
+        raise HTTPException(
+            status_code=404,
+            detail="Voucher code was not found or is not active.",
+        ) from exc
+    ttl = voucher_session_ttl_seconds(
+        voucher,
+        now=now,
+        fallback_seconds=get_settings().resolved_customer_cookie_ttl_seconds,
+    )
+    if ttl <= 0:
+        raise HTTPException(
+            status_code=404,
+            detail="Voucher code was not found or is not active.",
+        )
+    router_id = _default_router_id(devices, int(voucher.branch_id))
+    cookie_token = issue_customer_token(
+        voucher_id=int(voucher.id or 0),
+        mac=mac.value,
+        branch_id=int(voucher.branch_id),
+        router_id=router_id,
+        client_ip=_client_ip(request),
+        ttl_seconds=ttl,
+        scope="full",
+    )
+    set_customer_session_cookie(response, cookie_token, max_age=ttl)
+    session = verify_customer_token(cookie_token)
+    if session is None:  # pragma: no cover - defensive
+        raise HTTPException(status_code=401, detail="Session token is invalid.")
+    return _build_customer_session_response(
+        request=request,
+        session=session,
+        handler=handler,
+        devices=devices,
+        limiter=limiter,
+    )
 
 
 @router.post(
@@ -354,6 +737,7 @@ def logout_session(
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     session = _require_customer_session(request)
+    _require_full_session(session)
     _enforce_session_identity_rate_limit(limiter, session)
     cookie_mac = _session_mac(session)
     if payload is not None and payload.mac_address:
