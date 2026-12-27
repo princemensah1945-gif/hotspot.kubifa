@@ -2,6 +2,7 @@ import { LogOut, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 
+import { readLastPortalBranch } from '@/plans/service/portalBranch'
 import { usePublicSession } from '@/sessions/hook/usePublicSession'
 import {
   formatBytes,
@@ -66,13 +67,24 @@ export function StatusPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const macHint = searchParams.get('mac') ?? null
-  const { session, isLoading, error, refresh } = usePublicSession(macHint, {
-    pollIntervalMs: POLL_INTERVAL_MS,
-  })
+  const branchParam = Number(searchParams.get('branch_id'))
+  const branchIdHint =
+    Number.isInteger(branchParam) && branchParam > 0
+      ? branchParam
+      : readLastPortalBranch()
+  const { session, isLoading, error, errorStatus, refresh } = usePublicSession(
+    macHint,
+    { pollIntervalMs: POLL_INTERVAL_MS },
+  )
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
 
-  const portalPath = session?.branch_id ? `/b/${session.branch_id}` : '/'
+  const portalPath = session?.branch_id
+    ? `/b/${session.branch_id}`
+    : branchIdHint
+      ? `/b/${branchIdHint}`
+      : '/'
+  const authError = errorStatus === 401 || errorStatus === 403
 
   async function handleLogout() {
     if (isLoggingOut) return
@@ -159,14 +171,31 @@ export function StatusPage() {
             <p role="alert" className="m-0 text-sm text-white/80">
               {error}
             </p>
-            <button
-              type="button"
-              onClick={refresh}
-              className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-black/60"
-            >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              Try again
-            </button>
+            {authError ? (
+              <Link
+                to={portalPath}
+                className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+              >
+                Reconnect via Wi-Fi portal
+              </Link>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={refresh}
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-black/60"
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  Try again
+                </button>
+                <Link
+                  to={portalPath}
+                  className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/40 bg-black/40 px-5 py-3 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-black/60"
+                >
+                  Open portal
+                </Link>
+              </>
+            )}
           </div>
         ) : session?.status === 'NOT_FOUND' ? (
           <div className="mt-8">

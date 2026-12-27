@@ -69,8 +69,26 @@ export const publicSessionService = {
 }
 
 export function sessionErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message
+  if (error instanceof ApiError) {
+    if (error.status === 401) {
+      return 'No active session found. Please reconnect via the Wi-Fi portal.'
+    }
+    if (error.status === 403) {
+      return 'We could not verify this session. Please reconnect via the Wi-Fi portal.'
+    }
+    return error.message
+  }
   return 'Could not load your session. Please try again.'
+}
+
+export function sessionErrorStatus(error: unknown): number | null {
+  return error instanceof ApiError ? error.status : null
+}
+
+export function isSessionAuthError(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 401 || error.status === 403)
+  )
 }
 
 /** `4149` -> `"1h 9m"`. */

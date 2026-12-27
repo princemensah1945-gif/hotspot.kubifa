@@ -129,8 +129,14 @@ def issue_customer_token(
     branch_id: int,
     router_id: int | None = None,
     client_ip: str | None = None,
-    ttl_seconds: int = 24 * 3600,
+    ttl_seconds: int | None = None,
 ) -> str:
+    settings = get_settings()
+    ttl = (
+        int(ttl_seconds)
+        if ttl_seconds is not None
+        else int(settings.customer_session_ttl_seconds)
+    )
     payload: dict[str, Any] = {
         "v": 1,
         "voucher_id": int(voucher_id),
@@ -138,7 +144,7 @@ def issue_customer_token(
         "branch_id": int(branch_id),
         "router_id": router_id,
         "ip": client_ip,
-        "exp": int(time.time()) + int(ttl_seconds),
+        "exp": int(time.time()) + ttl,
     }
     raw = base64.urlsafe_b64encode(
         json.dumps(payload, separators=(",", ":")).encode()
@@ -147,9 +153,14 @@ def issue_customer_token(
     return f"{raw.decode()}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
 
 
-def verify_customer_token(token: str | None) -> dict[str, Any] | None:
-    if not token or "." not in token:
-        return None
+def _decode_customer_token(
+    token: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return `(payload, rejection_reason)` without exposing token details."""
+    if not token:
+        return None, "missing_cookie"
+    if "." not in token:
+        return None, "malformed_token"
     raw, provided = token.split(".", 1)
     try:
         expected = hmac.new(_secret(), raw.encode(), hashlib.sha256).digest()
@@ -157,14 +168,29 @@ def verify_customer_token(token: str | None) -> dict[str, Any] | None:
             provided + "=" * (-len(provided) % 4)
         )
         if not hmac.compare_digest(expected, provided_bytes):
-            return None
+            return None, "bad_signature"
         payload = json.loads(
             base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
         )
     except Exception:  # noqa: BLE001 - malformed token is simply invalid
-        return None
+        return None, "malformed_token"
     if not isinstance(payload, dict):
-        return None
-    if int(payload.get("exp") or 0) <= int(time.time()):
-        return None
+        return None, "malformed_token"
+    try:
+        expires_at = int(payload.get("exp") or 0)
+    except (TypeError, ValueError):
+        return None, "malformed_token"
+    if expires_at <= int(time.time()):
+        return None, "expired_token"
+    return payload, None
+
+
+def verify_customer_token(token: str | None) -> dict[str, Any] | None:
+    payload, _reason = _decode_customer_token(token)
     return payload
+
+
+def customer_token_failure_reason(token: str | None) -> str:
+    """Safe diagnostic label for a rejected customer cookie token."""
+    _payload, reason = _decode_customer_token(token)
+    return reason or "invalid_token"

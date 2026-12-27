@@ -58,6 +58,7 @@ from app.plans.domain.repositories.plan_repository import PlanRepository
 from app.plans.presentation.http.plan_router import get_plan_repository
 from app.shared.customer_auth import (
     CUSTOMER_SESSION_COOKIE,
+    customer_token_failure_reason,
     issue_customer_token,
     issue_payment_return_token,
     issue_portal_context_token,
@@ -374,6 +375,20 @@ def _resolve_router_id(devices, branch_id: int) -> int | None:
     return int(chosen.id) if getattr(chosen, "id", None) is not None else None
 
 
+def _set_customer_session_cookie(response: Response, token: str) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        key=CUSTOMER_SESSION_COOKIE,
+        value=token,
+        max_age=settings.customer_session_ttl_seconds,
+        httponly=True,
+        secure=settings.resolved_customer_cookie_secure,
+        samesite=settings.customer_cookie_samesite,
+        path="/",
+        domain=settings.resolved_customer_cookie_domain,
+    )
+
+
 def _issue_portal_session(
     *,
     response: Response,
@@ -392,23 +407,16 @@ def _issue_portal_session(
         # the customer session cookie.
         expires_at=now + timedelta(minutes=10),
     )
+    settings = get_settings()
     session_token = issue_customer_token(
         voucher_id=voucher_id,
         mac=str(mac),
         branch_id=branch_id,
         router_id=router_id,
         client_ip=_client_ip(request) if request is not None else None,
+        ttl_seconds=settings.customer_session_ttl_seconds,
     )
-    settings = get_settings()
-    response.set_cookie(
-        key=CUSTOMER_SESSION_COOKIE,
-        value=session_token,
-        max_age=24 * 3600,
-        httponly=True,
-        secure=settings.resolved_cookie_secure,
-        samesite=settings.admin_cookie_samesite,
-        path="/",
-    )
+    _set_customer_session_cookie(response, session_token)
     return handoff_token
 
 
@@ -1272,20 +1280,36 @@ def verify_trial_otp(
 def handoff(
     payload: HandoffRequest,
     request: Request,
+    response: Response,
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     branches: BranchRepository = Depends(get_branch_repository),
     devices=Depends(get_device_repository),
     adapter_factory=Depends(get_adapter_factory),
 ) -> HandoffResponse:
-    session = verify_customer_token(
-        request.cookies.get(CUSTOMER_SESSION_COOKIE)
-    )
+    token = request.cookies.get(CUSTOMER_SESSION_COOKIE)
+    session = verify_customer_token(token)
     if session is None:
+        logger.warning(
+            "public_handoff_auth_rejected reason=%s path=%s client_ip=%s",
+            customer_token_failure_reason(token),
+            request.url.path,
+            _client_ip(request),
+        )
         raise HTTPException(status_code=401, detail="Customer session required.")
     issued_ip = session.get("ip")
     client_ip = _client_ip(request)
     if issued_ip and client_ip and str(issued_ip) != str(client_ip):
-        raise HTTPException(status_code=403, detail="Session IP mismatch.")
+        # The signed cookie remains bound to voucher + MAC + branch. A captive
+        # portal / Cloudflare / mobile-NAT transition may legitimately change
+        # the apparent client IP between steps, so log it but do not reject.
+        logger.info(
+            "public handoff client IP changed voucher_id=%s branch_id=%s "
+            "issued_ip=%s client_ip=%s",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            issued_ip,
+            client_ip,
+        )
     try:
         canonical = VoucherCode(payload.voucher_code).value
     except VoucherCodeInvalid as exc:
@@ -1337,6 +1361,18 @@ def handoff(
         mac_address=active_mac or session_mac,
         devices=devices,
         adapter_factory=adapter_factory,
+    )
+    settings = get_settings()
+    _set_customer_session_cookie(
+        response,
+        issue_customer_token(
+            voucher_id=int(voucher.id or session.get("voucher_id") or 0),
+            mac=active_mac or session_mac,
+            branch_id=int(voucher.branch_id),
+            router_id=session.get("router_id"),
+            client_ip=_client_ip(request),
+            ttl_seconds=settings.customer_session_ttl_seconds,
+        ),
     )
     return HandoffResponse(
         username=voucher.radius_username or voucher.code.value,

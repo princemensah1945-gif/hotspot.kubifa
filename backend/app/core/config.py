@@ -78,6 +78,20 @@ class Settings(BaseSettings):
         default="lax"
     )
 
+    # --------------------------------------------- customer portal cookie ---
+    # The customer cookie is a public-portal credential, not an admin token.
+    # Keep its flags independent from ADMIN_COOKIE_*: the router redirects the
+    # browser back to the portal from a different origin (the hotspot gateway),
+    # so SameSite=Lax is required for the top-level GET navigation to send it.
+    # Host-only by default (hotspot.kubifa.com); set CUSTOMER_COOKIE_DOMAIN
+    # (e.g. .kubifa.com) only when the portal runs on a sibling subdomain.
+    customer_session_ttl_seconds: int = Field(default=30 * 24 * 3600)
+    customer_cookie_secure: bool | None = Field(default=None)
+    customer_cookie_samesite: Literal["lax", "strict", "none"] = Field(
+        default="lax"
+    )
+    customer_cookie_domain: str = Field(default="")
+
     # ------------------------------------------------ admin seed (dev only) ---
     # Bootstrap account consumed by `python -m app.admin.seed`. Empty by
     # default so a production image can never ship a default login.
@@ -276,6 +290,18 @@ class Settings(BaseSettings):
         return self.admin_cookie_secure
 
     @property
+    def resolved_customer_cookie_secure(self) -> bool:
+        """Customer cookies are Secure in production unless explicitly disabled."""
+        if self.customer_cookie_secure is None:
+            return self.is_production
+        return self.customer_cookie_secure
+
+    @property
+    def resolved_customer_cookie_domain(self) -> str | None:
+        domain = (self.customer_cookie_domain or "").strip()
+        return domain or None
+
+    @property
     def resolved_radius_secret(self) -> str:
         """RADIUS_SECRET when set, otherwise the shared FreeRADIUS secret."""
         return (self.radius_secret or self.radius_shared_secret or "").strip()
@@ -373,6 +399,16 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SameSite=None requires a secure cookie; set ADMIN_COOKIE_SECURE=true."
             )
+        if (
+            self.customer_cookie_samesite == "none"
+            and not self.resolved_customer_cookie_secure
+        ):
+            raise ValueError(
+                "Customer SameSite=None requires a secure cookie; set "
+                "CUSTOMER_COOKIE_SECURE=true."
+            )
+        if self.customer_session_ttl_seconds <= 0:
+            raise ValueError("CUSTOMER_SESSION_TTL_SECONDS must be positive.")
         if (
             self.login_rate_limit_attempts <= 0
             or self.login_rate_limit_window_seconds <= 0

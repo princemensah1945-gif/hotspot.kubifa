@@ -42,6 +42,7 @@ from app.sessions.presentation.http.session_router import (
 )
 from app.shared.customer_auth import (
     CUSTOMER_SESSION_COOKIE,
+    customer_token_failure_reason,
     verify_customer_token,
 )
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
@@ -189,21 +190,46 @@ class LogoutResponse(BaseModel):
 
 # ----------------------------------------------------------------- routes ---
 def _require_customer_session(request: Request) -> dict:
-    session = verify_customer_token(
-        request.cookies.get(CUSTOMER_SESSION_COOKIE)
-    )
+    token = request.cookies.get(CUSTOMER_SESSION_COOKIE)
+    session = verify_customer_token(token)
     if session is None:
+        reason = customer_token_failure_reason(token)
+        logger.warning(
+            "public_session_auth_rejected reason=%s path=%s client_ip=%s",
+            reason,
+            request.url.path,
+            _client_ip(request),
+        )
         raise HTTPException(status_code=401, detail="Customer session required.")
     return session
 
 
 def _verify_binding(request: Request, session: dict, mac: MacAddress) -> None:
     if str(session.get("mac") or "").upper() != str(mac).upper():
+        logger.warning(
+            "public_session_binding_rejected reason=MAC_MISMATCH path=%s "
+            "voucher_id=%s branch_id=%s router_id=%s",
+            request.url.path,
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            session.get("router_id"),
+        )
         raise HTTPException(status_code=403, detail="Session MAC mismatch.")
     issued_ip = session.get("ip")
     client_ip = _client_ip(request)
     if issued_ip and client_ip and str(issued_ip) != str(client_ip):
-        raise HTTPException(status_code=403, detail="Session IP mismatch.")
+        # Read-only status/logout requests must survive captive-portal -> router
+        # NAT or Cloudflare egress changes. The HMAC-signed cookie is still
+        # bound to voucher + MAC + branch/router; record the IP change only.
+        logger.info(
+            "public_session_ip_changed path=%s voucher_id=%s branch_id=%s "
+            "issued_ip=%s client_ip=%s",
+            request.url.path,
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            issued_ip,
+            client_ip,
+        )
 
 
 def _verify_router_binding(
@@ -212,6 +238,12 @@ def _verify_router_binding(
     router_id = session.get("router_id")
     if router_id is None:
         if require:
+            logger.warning(
+                "public_session_binding_rejected reason=ROUTER_NOT_BOUND "
+                "voucher_id=%s branch_id=%s",
+                session.get("voucher_id"),
+                session.get("branch_id"),
+            )
             raise HTTPException(
                 status_code=403,
                 detail="Customer session is not bound to a router.",
@@ -220,6 +252,13 @@ def _verify_router_binding(
     try:
         router_id_int = int(router_id)
     except (TypeError, ValueError) as exc:
+        logger.warning(
+            "public_session_binding_rejected reason=ROUTER_ID_INVALID "
+            "voucher_id=%s branch_id=%s router_id=%r",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            router_id,
+        )
         raise HTTPException(
             status_code=403, detail="Customer session router is invalid."
         ) from exc
@@ -227,6 +266,14 @@ def _verify_router_binding(
     if device is None or int(getattr(device, "branch_id", -1)) != int(
         session.get("branch_id") or 0
     ):
+        logger.warning(
+            "public_session_binding_rejected reason=ROUTER_MISMATCH "
+            "voucher_id=%s branch_id=%s router_id=%s device_branch_id=%s",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            router_id_int,
+            getattr(device, "branch_id", None) if device is not None else None,
+        )
         raise HTTPException(
             status_code=403, detail="Customer session router mismatch."
         )
@@ -238,6 +285,12 @@ def _session_mac(session: dict) -> MacAddress:
     try:
         return MacAddress(token_mac)
     except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "public_session_binding_rejected reason=MAC_MALFORMED "
+            "voucher_id=%s branch_id=%s",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+        )
         raise HTTPException(
             status_code=403, detail="Session is malformed."
         ) from exc
@@ -257,9 +310,9 @@ def customer_session(
     devices=Depends(get_device_repository),
     limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> CustomerSessionResponse:
-    session = _require_customer_session(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
+    session = _require_customer_session(request)
     _enforce_session_identity_rate_limit(limiter, session)
     mac = _session_mac(session)
     if mac_address is not None:
@@ -273,6 +326,13 @@ def customer_session(
     if dto.branch_id is not None and int(session.get("branch_id") or 0) != int(
         dto.branch_id
     ):
+        logger.warning(
+            "public_session_binding_rejected reason=BRANCH_MISMATCH "
+            "voucher_id=%s token_branch_id=%s voucher_branch_id=%s",
+            session.get("voucher_id"),
+            session.get("branch_id"),
+            dto.branch_id,
+        )
         raise HTTPException(status_code=403, detail="Session branch mismatch.")
     return CustomerSessionResponse.model_validate(dto)
 
@@ -291,6 +351,8 @@ def logout_session(
     devices=Depends(get_device_repository),
     limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> LogoutResponse:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     session = _require_customer_session(request)
     _enforce_session_identity_rate_limit(limiter, session)
     cookie_mac = _session_mac(session)
@@ -334,6 +396,4 @@ def logout_session(
         outcome.verified_offline,
         audit,
     )
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
     return LogoutResponse(kicked=outcome.kicked)

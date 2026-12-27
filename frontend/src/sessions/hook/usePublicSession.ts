@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import {
+  isSessionAuthError,
   publicSessionService,
   sessionErrorMessage,
+  sessionErrorStatus,
   type CustomerSession,
 } from '@/sessions/service/publicSessionService'
 
@@ -22,6 +24,7 @@ export interface UsePublicSessionResult {
   session: CustomerSession | null
   isLoading: boolean
   error: string | null
+  errorStatus: number | null
   refresh: () => void
 }
 
@@ -33,6 +36,7 @@ export function usePublicSession(
   const [session, setSession] = useState<CustomerSession | null>(null)
   const [isLoading, setIsLoading] = useState(enabled)
   const [error, setError] = useState<string | null>(null)
+  const [errorStatus, setErrorStatus] = useState<number | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
@@ -40,15 +44,24 @@ export function usePublicSession(
       setSession(null)
       setIsLoading(false)
       setError(null)
+      setErrorStatus(null)
       return
     }
 
     let active = true
     let timer: number | null = null
     let inFlight: AbortController | null = null
+    let fatal = false
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
+      }
+    }
 
     const request = async (initial: boolean) => {
-      if (!active) return
+      if (!active || fatal) return
       if (!initial && document.hidden) return
       inFlight?.abort()
       const controller = new AbortController()
@@ -56,6 +69,7 @@ export function usePublicSession(
       if (initial) {
         setIsLoading(true)
         setError(null)
+        setErrorStatus(null)
       }
       try {
         const response = await publicSessionService.get(
@@ -65,24 +79,32 @@ export function usePublicSession(
         if (!active) return
         setSession(response)
         setError(null)
+        setErrorStatus(null)
       } catch (cause: unknown) {
         if (!active || isAbortError(cause)) return
+        const status = sessionErrorStatus(cause)
         setError(sessionErrorMessage(cause))
+        setErrorStatus(status)
         if (initial) setSession(null)
+        if (isSessionAuthError(cause)) {
+          // A missing/invalid customer cookie will not fix itself by polling.
+          fatal = true
+          stopTimer()
+        }
       } finally {
         if (active && initial) setIsLoading(false)
       }
     }
 
-    const stopTimer = () => {
-      if (timer !== null) {
-        window.clearInterval(timer)
-        timer = null
-      }
-    }
-
     const startTimer = () => {
-      if (pollIntervalMs <= 0 || document.hidden || timer !== null) return
+      if (
+        fatal ||
+        pollIntervalMs <= 0 ||
+        document.hidden ||
+        timer !== null
+      ) {
+        return
+      }
       timer = window.setInterval(() => {
         void request(false)
       }, pollIntervalMs)
@@ -93,6 +115,7 @@ export function usePublicSession(
         stopTimer()
         return
       }
+      if (fatal) return
       void request(false)
       startTimer()
     }
@@ -111,5 +134,5 @@ export function usePublicSession(
 
   const refresh = useCallback(() => setReloadKey((value) => value + 1), [])
 
-  return { session, isLoading, error, refresh }
+  return { session, isLoading, error, errorStatus, refresh }
 }

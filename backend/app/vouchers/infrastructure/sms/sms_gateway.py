@@ -39,13 +39,24 @@ class SmsGateway(Protocol):
     ) -> None: ...
 
 
-def _message(*, code: str, plan_name: str, expires_at: datetime | None) -> str:
+def _status_url(settings: Settings) -> str:
+    return f"{settings.portal_base_url.rstrip('/')}/status"
+
+
+def _message(
+    *,
+    code: str,
+    plan_name: str,
+    expires_at: datetime | None,
+    status_url: str,
+) -> str:
     validity = (
-        f" Valid until {expires_at:%d %b %Y %H:%M} UTC." if expires_at else ""
+        f", valid until {expires_at:%d %b %Y %H:%M} UTC" if expires_at else ""
     )
     return (
-        f"Your {plan_name} voucher is {code}.{validity} "
-        "Connect to the WiFi and enter the code."
+        f"Hey, your {plan_name} voucher is {code}{validity}. "
+        "Connect to Wi-Fi and enter the password. "
+        f"Visit {status_url} to check your balance."
     )
 
 
@@ -70,7 +81,12 @@ class LoggingSmsGateway:
         logger.info(
             "DEV SMS to %s: %s",
             phone,
-            _message(code=code, plan_name=plan_name, expires_at=expires_at),
+            _message(
+                code=code,
+                plan_name=plan_name,
+                expires_at=expires_at,
+                status_url=_status_url(self._settings),
+            ),
         )
 
     def send_otp(
@@ -116,7 +132,10 @@ class HttpSmsGateway:
         self._deliver(
             phone=phone,
             message=_message(
-                code=code, plan_name=plan_name, expires_at=expires_at
+                code=code,
+                plan_name=plan_name,
+                expires_at=expires_at,
+                status_url=_status_url(self._settings),
             ),
         )
 

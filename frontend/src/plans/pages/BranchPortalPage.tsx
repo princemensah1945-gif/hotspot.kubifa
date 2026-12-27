@@ -15,6 +15,7 @@ import {
   readPendingPayment,
   savePendingPayment,
 } from '@/plans/service/paymentReturn'
+import { rememberPortalBranch } from '@/plans/service/portalBranch'
 import {
   publicPlanService,
   purchaseErrorMessage,
@@ -81,6 +82,9 @@ export function BranchPortalPage() {
   // signed context token before purchase/redeem is allowed.
   const parsedBranchId = Number(rawBranchId)
   const isValidBranch = Number.isInteger(parsedBranchId) && parsedBranchId > 0
+  useEffect(() => {
+    if (isValidBranch) rememberPortalBranch(parsedBranchId)
+  }, [isValidBranch, parsedBranchId])
   const [pendingPayment] = useState(() =>
     readPendingPayment(isValidBranch ? parsedBranchId : null),
   )
