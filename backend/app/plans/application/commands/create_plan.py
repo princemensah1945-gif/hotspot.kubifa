@@ -19,8 +19,8 @@ class CreatePlanCommand:
     price_minor: int
     billing_cycle: str
     duration: int
-    upload_speed_mbps: int
-    download_speed_mbps: int
+    upload_speed_mbps: float
+    download_speed_mbps: float
     max_devices: int = 1
     currency: str = "GHS"
     is_active: bool = True
@@ -32,15 +32,15 @@ class CreatePlanCommand:
     data_limit_gb: int | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
-    burst_upload_mbps: int | None = None
-    burst_download_mbps: int | None = None
-    burst_threshold_upload_mbps: int | None = None
-    burst_threshold_download_mbps: int | None = None
+    burst_upload_mbps: float | None = None
+    burst_download_mbps: float | None = None
+    burst_threshold_upload_mbps: float | None = None
+    burst_threshold_download_mbps: float | None = None
     burst_time_seconds: int | None = None
     fup_enabled: bool = False
     fup_trigger_gb: int | None = None
-    fup_reduced_upload_mbps: int | None = None
-    fup_reduced_download_mbps: int | None = None
+    fup_reduced_upload_mbps: float | None = None
+    fup_reduced_download_mbps: float | None = None
     expiry_days: int = 30
 
 

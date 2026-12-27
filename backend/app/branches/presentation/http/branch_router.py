@@ -166,11 +166,11 @@ class CreateBranchRequest(BaseModel):
     location: str = Field(min_length=1, max_length=128)
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
     subnet: str | None = Field(default=None, max_length=32)
-    upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
-    download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
+    upload_capacity_mbps: float | None = Field(default=None, gt=0, le=100_000)
+    download_capacity_mbps: float | None = Field(default=None, gt=0, le=100_000)
     # Per-user PCQ caps in Mbps (0 = equal dynamic sharing, no per-user cap).
-    pcq_download_rate: int = Field(default=0, ge=0, le=100_000)
-    pcq_upload_rate: int = Field(default=0, ge=0, le=100_000)
+    pcq_download_rate: float = Field(default=0, ge=0, le=100_000)
+    pcq_upload_rate: float = Field(default=0, ge=0, le=100_000)
     # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
     pcq_total_limit_kib: int = Field(default=15_000, ge=1, le=1_000_000)
     is_active: bool = True
@@ -183,10 +183,10 @@ class UpdateBranchRequest(BaseModel):
     location: str | None = Field(default=None, min_length=1, max_length=128)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     subnet: str | None = Field(default=None, max_length=32)
-    upload_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
-    download_capacity_mbps: int | None = Field(default=None, ge=1, le=100_000)
-    pcq_download_rate: int | None = Field(default=None, ge=0, le=100_000)
-    pcq_upload_rate: int | None = Field(default=None, ge=0, le=100_000)
+    upload_capacity_mbps: float | None = Field(default=None, gt=0, le=100_000)
+    download_capacity_mbps: float | None = Field(default=None, gt=0, le=100_000)
+    pcq_download_rate: float | None = Field(default=None, ge=0, le=100_000)
+    pcq_upload_rate: float | None = Field(default=None, ge=0, le=100_000)
     pcq_total_limit_kib: int | None = Field(
         default=None, ge=1, le=1_000_000
     )
@@ -209,10 +209,10 @@ class BranchResponse(BaseModel):
     hotspot_subnets: list[str]
     device_ip: str | None
     max_clients: int | None
-    upload_capacity_mbps: int | None
-    download_capacity_mbps: int | None
-    pcq_download_rate: int = 0
-    pcq_upload_rate: int = 0
+    upload_capacity_mbps: float | None
+    download_capacity_mbps: float | None
+    pcq_download_rate: float = 0
+    pcq_upload_rate: float = 0
     pcq_total_limit_kib: int = 15_000
     device_status: str
     is_active: bool

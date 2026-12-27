@@ -135,8 +135,8 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
                     continue
 
                 rate_limit = format_rate_limit(
-                    int(model.fup_reduced_upload_mbps or 1),
-                    int(model.fup_reduced_download_mbps or 1),
+                    float(model.fup_reduced_upload_mbps or 1),
+                    float(model.fup_reduced_download_mbps or 1),
                 )
                 if not sender.change_rate_limit(
                     username=model.hidden_username,

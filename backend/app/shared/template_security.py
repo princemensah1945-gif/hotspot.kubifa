@@ -52,8 +52,11 @@ _DANGEROUS_ATTRS = {
 _URL_ATTRS = {"href", "src", "action", "poster"}
 _META_REFRESH = re.compile(
     r"^\s*0\s*;\s*url\s*=\s*"
-    r"({{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?"
-    r"(?:\?(?:logged_out=1|mac=\$\(mac\)))?)\s*$",
+    r"("
+    r"{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?"
+    r"(?:\?(?:logged_out=1|mac=\$\(mac\)))?"
+    r"|{{PORTAL_BASE_URL}}/status"
+    r")\s*$",
     re.I,
 )
 
@@ -189,7 +192,7 @@ class _TemplateValidator(HTMLParser):
             content = attr_map.get("content", "")
             if not _META_REFRESH.match(content):
                 self.errors.append(
-                    "Meta refresh may only redirect to {{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}."
+                    "Meta refresh may only redirect to {{PORTAL_BASE_URL}}/b/{{BRANCH_ID}} or {{PORTAL_BASE_URL}}/status."
                 )
         if name == "style":
             self._in_style = True

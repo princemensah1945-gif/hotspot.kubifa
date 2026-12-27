@@ -154,10 +154,10 @@ export function DeviceSessionsModal({ device, onClose }: DeviceSessionsModalProp
                     {session.uptime ?? '—'}
                   </td>
                   <td className={`${styles.table.cellMuted} px-3 py-2.5 font-mono`}>
-                    {formatBytes(session.bytes_in)}
+                    {formatBytes(session.data_used_in ?? session.bytes_in)}
                   </td>
                   <td className={`${styles.table.cellMuted} px-3 py-2.5 font-mono`}>
-                    {formatBytes(session.bytes_out)}
+                    {formatBytes(session.data_used_out ?? session.bytes_out)}
                   </td>
                 </tr>
               ))}

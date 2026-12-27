@@ -142,6 +142,13 @@ function parseWhole(value: string): number | null {
   return Number(text)
 }
 
+function parseMbps(value: string): number | null {
+  const text = value.trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 function optionalWhole(value: string): number | null {
   const text = value.trim()
   if (!text) return null
@@ -165,14 +172,16 @@ function validate(
     errors.duration = 'Duration must be between 1 and 3650.'
   }
 
-  const upload = parseWhole(values.upload_speed_mbps)
-  if (upload === null || upload < 1) {
-    errors.upload_speed_mbps = 'Upload speed must be at least 1 Mbps.'
+  const upload = parseMbps(values.upload_speed_mbps)
+  if (upload === null || upload <= 0) {
+    errors.upload_speed_mbps =
+      'Upload speed must be greater than 0 Mbps (up to 2 decimal places).'
   }
 
-  const download = parseWhole(values.download_speed_mbps)
-  if (download === null || download < 1) {
-    errors.download_speed_mbps = 'Download speed must be at least 1 Mbps.'
+  const download = parseMbps(values.download_speed_mbps)
+  if (download === null || download <= 0) {
+    errors.download_speed_mbps =
+      'Download speed must be greater than 0 Mbps (up to 2 decimal places).'
   }
 
   const selectedBranch = branches.find(
@@ -189,13 +198,13 @@ function validate(
   if (values.burst_mode !== 'OFF') {
     const burstUp =
       values.burst_mode === 'CUSTOM'
-        ? parseWhole(values.burst_upload_mbps)
+        ? parseMbps(values.burst_upload_mbps)
         : upload !== null
           ? upload * Number(values.burst_mode)
           : null
     const burstDown =
       values.burst_mode === 'CUSTOM'
-        ? parseWhole(values.burst_download_mbps)
+        ? parseMbps(values.burst_download_mbps)
         : download !== null
           ? download * Number(values.burst_mode)
           : null
@@ -238,22 +247,26 @@ function validate(
 
   if (values.burst_mode !== 'OFF') {
     if (values.burst_mode === 'CUSTOM') {
-      const burstUp = parseWhole(values.burst_upload_mbps)
-      if (burstUp === null || burstUp < 1) {
-        errors.burst_upload_mbps = 'Burst upload must be at least 1 Mbps.'
+      const burstUp = parseMbps(values.burst_upload_mbps)
+      if (burstUp === null || burstUp <= 0) {
+        errors.burst_upload_mbps =
+          'Burst upload must be greater than 0 Mbps (up to 2 decimal places).'
       }
-      const burstDown = parseWhole(values.burst_download_mbps)
-      if (burstDown === null || burstDown < 1) {
-        errors.burst_download_mbps = 'Burst download must be at least 1 Mbps.'
+      const burstDown = parseMbps(values.burst_download_mbps)
+      if (burstDown === null || burstDown <= 0) {
+        errors.burst_download_mbps =
+          'Burst download must be greater than 0 Mbps (up to 2 decimal places).'
       }
     }
-    const threshUp = parseWhole(values.burst_threshold_upload_mbps)
-    if (threshUp === null || threshUp < 1) {
-      errors.burst_threshold_upload_mbps = 'Threshold upload must be at least 1 Mbps.'
+    const threshUp = parseMbps(values.burst_threshold_upload_mbps)
+    if (threshUp === null || threshUp <= 0) {
+      errors.burst_threshold_upload_mbps =
+        'Threshold upload must be greater than 0 Mbps (up to 2 decimal places).'
     }
-    const threshDown = parseWhole(values.burst_threshold_download_mbps)
-    if (threshDown === null || threshDown < 1) {
-      errors.burst_threshold_download_mbps = 'Threshold download must be at least 1 Mbps.'
+    const threshDown = parseMbps(values.burst_threshold_download_mbps)
+    if (threshDown === null || threshDown <= 0) {
+      errors.burst_threshold_download_mbps =
+        'Threshold download must be greater than 0 Mbps (up to 2 decimal places).'
     }
     const burstTime = parseWhole(values.burst_time_seconds)
     if (burstTime === null || burstTime < 1) {
@@ -269,13 +282,15 @@ function validate(
     if (trigger === null || trigger < 1) {
       errors.fup_trigger_gb = 'FUP trigger must be at least 1 GB.'
     }
-    const reducedUp = parseWhole(values.fup_reduced_upload_mbps)
-    if (reducedUp === null || reducedUp < 1) {
-      errors.fup_reduced_upload_mbps = 'Reduced upload must be at least 1 Mbps.'
+    const reducedUp = parseMbps(values.fup_reduced_upload_mbps)
+    if (reducedUp === null || reducedUp <= 0) {
+      errors.fup_reduced_upload_mbps =
+        'Reduced upload must be greater than 0 Mbps (up to 2 decimal places).'
     }
-    const reducedDown = parseWhole(values.fup_reduced_download_mbps)
-    if (reducedDown === null || reducedDown < 1) {
-      errors.fup_reduced_download_mbps = 'Reduced download must be at least 1 Mbps.'
+    const reducedDown = parseMbps(values.fup_reduced_download_mbps)
+    if (reducedDown === null || reducedDown <= 0) {
+      errors.fup_reduced_download_mbps =
+        'Reduced download must be greater than 0 Mbps (up to 2 decimal places).'
     }
   }
 
@@ -329,6 +344,27 @@ export function PlanFormModal({
   const selectedBranch = branches.find(
     (branch) => String(branch.id) === values.branch_id,
   )
+  const fieldMessages = Object.values(fieldErrors)
+  const capacityMessages = fieldMessages.filter((message) =>
+    message.includes('backhaul'),
+  )
+  const validationNotice =
+    fieldMessages.length > 0 ? (
+      <div role="alert" className={styles.modal.notice}>
+        <p className="m-0 font-semibold">
+          {capacityMessages.length > 0
+            ? 'Plan speed exceeds the selected branch backhaul capacity.'
+            : 'Please fix the highlighted fields.'}
+        </p>
+        {capacityMessages.length > 0 ? (
+          <ul className="m-0 mt-1 list-disc pl-5">
+            {capacityMessages.map((message, index) => (
+              <li key={`${message}-${index}`}>{message}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    ) : null
 
   const setText = (field: TextField, value: string) => {
     setValues((current) => {
@@ -378,8 +414,8 @@ export function PlanFormModal({
 
     const priceMinor = decimalToMinor(values.price)
     const duration = parseWhole(values.duration)
-    const upload = parseWhole(values.upload_speed_mbps)
-    const download = parseWhole(values.download_speed_mbps)
+    const upload = parseMbps(values.upload_speed_mbps)
+    const download = parseMbps(values.download_speed_mbps)
     const devices = parseWhole(values.max_devices)
     const idle = optionalWhole(values.idle_timeout_minutes)
     const dataLimit = optionalWhole(values.data_limit_gb)
@@ -393,16 +429,16 @@ export function PlanFormModal({
     let burstTime: number | null = null
     if (burstEnabled) {
       if (values.burst_mode === 'CUSTOM') {
-        burstUpload = parseWhole(values.burst_upload_mbps)
-        burstDownload = parseWhole(values.burst_download_mbps)
+        burstUpload = parseMbps(values.burst_upload_mbps)
+        burstDownload = parseMbps(values.burst_download_mbps)
       } else {
         burstMultiplier = Number(values.burst_mode)
         burstUpload = upload !== null ? upload * burstMultiplier : null
         burstDownload =
           download !== null ? download * burstMultiplier : null
       }
-      burstThresholdUp = parseWhole(values.burst_threshold_upload_mbps)
-      burstThresholdDown = parseWhole(
+      burstThresholdUp = parseMbps(values.burst_threshold_upload_mbps)
+      burstThresholdDown = parseMbps(
         values.burst_threshold_download_mbps,
       )
       burstTime = parseWhole(values.burst_time_seconds)
@@ -412,10 +448,10 @@ export function PlanFormModal({
       ? parseWhole(values.fup_trigger_gb)
       : null
     const fupUpload = values.fup_enabled
-      ? parseWhole(values.fup_reduced_upload_mbps)
+      ? parseMbps(values.fup_reduced_upload_mbps)
       : null
     const fupDownload = values.fup_enabled
-      ? parseWhole(values.fup_reduced_download_mbps)
+      ? parseMbps(values.fup_reduced_download_mbps)
       : null
     const trialDailyCap = parseWhole(values.trial_daily_cap)
     const trialCooldownHours = parseWhole(values.trial_cooldown_hours)
@@ -472,8 +508,8 @@ export function PlanFormModal({
     })
   }
 
-  const baseUpload = parseWhole(values.upload_speed_mbps)
-  const baseDownload = parseWhole(values.download_speed_mbps)
+  const baseUpload = parseMbps(values.upload_speed_mbps)
+  const baseDownload = parseMbps(values.download_speed_mbps)
   const burstMultiplierValue =
     values.burst_mode !== 'OFF' && values.burst_mode !== 'CUSTOM'
       ? Number(values.burst_mode)
@@ -504,7 +540,9 @@ export function PlanFormModal({
           <p role="alert" className={styles.modal.notice}>
             {error}
           </p>
-        ) : null
+        ) : (
+          validationNotice
+        )
       }
     >
       <form className="grid gap-4 sm:grid-cols-2" onSubmit={handleSubmit} noValidate>
@@ -816,7 +854,7 @@ export function PlanFormModal({
             id="plan-upload"
             className={FIELD_CLASS}
             value={values.upload_speed_mbps}
-            inputMode="numeric"
+            inputMode="decimal"
             disabled={isSaving}
             aria-invalid={Boolean(fieldErrors.upload_speed_mbps)}
             aria-describedby={
@@ -838,7 +876,7 @@ export function PlanFormModal({
             id="plan-download"
             className={FIELD_CLASS}
             value={values.download_speed_mbps}
-            inputMode="numeric"
+            inputMode="decimal"
             disabled={isSaving}
             aria-invalid={Boolean(fieldErrors.download_speed_mbps)}
             aria-describedby={
@@ -907,7 +945,7 @@ export function PlanFormModal({
                   id="plan-burst-upload"
                   className={FIELD_CLASS}
                   value={values.burst_upload_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(fieldErrors.burst_upload_mbps)}
                   onChange={(event) =>
@@ -927,7 +965,7 @@ export function PlanFormModal({
                   id="plan-burst-download"
                   className={FIELD_CLASS}
                   value={values.burst_download_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(fieldErrors.burst_download_mbps)}
                   onChange={(event) =>
@@ -952,7 +990,7 @@ export function PlanFormModal({
                   id="plan-burst-threshold-up"
                   className={FIELD_CLASS}
                   value={values.burst_threshold_upload_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(fieldErrors.burst_threshold_upload_mbps)}
                   onChange={(event) =>
@@ -972,7 +1010,7 @@ export function PlanFormModal({
                   id="plan-burst-threshold-down"
                   className={FIELD_CLASS}
                   value={values.burst_threshold_download_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(
                     fieldErrors.burst_threshold_download_mbps,
@@ -1073,7 +1111,7 @@ export function PlanFormModal({
                   id="plan-fup-upload"
                   className={FIELD_CLASS}
                   value={values.fup_reduced_upload_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(
                     fieldErrors.fup_reduced_upload_mbps,
@@ -1095,7 +1133,7 @@ export function PlanFormModal({
                   id="plan-fup-download"
                   className={FIELD_CLASS}
                   value={values.fup_reduced_download_mbps}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   disabled={isSaving}
                   aria-invalid={Boolean(
                     fieldErrors.fup_reduced_download_mbps,

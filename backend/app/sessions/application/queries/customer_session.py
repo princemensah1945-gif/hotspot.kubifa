@@ -20,6 +20,8 @@ DISCONNECTED = "DISCONNECTED"
 EXPIRED = "EXPIRED"
 HIDDEN = "HIDDEN"
 NOT_FOUND = "NOT_FOUND"
+#: Router API unreachable and no fresh interim accounting confirms a session.
+UNKNOWN = "UNKNOWN"
 
 _SECONDS_PER_HOUR = 3600
 _SECONDS_PER_DAY = 86_400
@@ -41,6 +43,8 @@ class LiveSessionReader(Protocol):
 class CustomerSessionDTO:
     status: str
     branch_id: int | None
+    branch_name: str | None
+    branch_location: str | None
     voucher_code: str | None
     billing: str | None
     max_devices: int | None
@@ -53,6 +57,8 @@ class CustomerSessionDTO:
     bytes_out: int
     client_ip: str | None
     live: bool = False
+    router_reachable: bool = False
+    last_updated: datetime | None = None
 
 
 class GetCustomerSessionHandler:
@@ -62,22 +68,24 @@ class GetCustomerSessionHandler:
         reader: CustomerSessionReader,
         live_reader: LiveSessionReader | None = None,
         clock: Callable[[], datetime] = utcnow,
+        accounting_fresh_seconds: int = 600,
     ) -> None:
         self._reader = reader
         self._live_reader = live_reader
         self._clock = clock
+        self._accounting_fresh_seconds = max(1, int(accounting_fresh_seconds))
 
     def handle(
         self, voucher_id: int, mac_address: str | None = None
     ) -> CustomerSessionDTO:
+        now = self._clock()
         row = self._reader.read(voucher_id)
         if row is None:
-            return _not_found()
+            return _not_found(now)
 
-        now = self._clock()
         voucher_mac = row.get("mac_address")
         if mac_address and voucher_mac and str(mac_address).upper() != str(voucher_mac).upper():
-            return _not_found()
+            return _not_found(now)
 
         trial = str(row.get("plan_type") or "").upper() == "FREE_TRIAL"
         trial_expires = row.get("trial_expires_at")
@@ -97,14 +105,23 @@ class GetCustomerSessionHandler:
         live_reachable = bool(live_state.get("reachable"))
 
         acct = row.get("acct") or {}
+        open_rows = row.get("open_acct") or []
         allowance = _allowance_seconds(row["billing_cycle"], row["duration"])
         live_uptime = int(live_state.get("uptime_seconds") or 0)
         acct_used = int(acct.get("acctsessiontime") or 0)
-        # Completed sessions + the current live session: resuming after a pause
-        # continues from where the customer stopped instead of starting at 0.
-        used = acct_used + (live_uptime if live_active else 0)
+        # Completed sessions + the current live session. Open radacct rows are
+        # the same session the router reports (interim updates every 5 minutes);
+        # exclude the live MAC so its counters are never added twice.
+        open_totals = _open_accounting_totals(
+            open_rows,
+            exclude_mac=str(voucher_mac) if live_active and voucher_mac else None,
+        )
+        if live_active:
+            used = acct_used + live_uptime + open_totals.used_seconds
+        else:
+            used = acct_used + open_totals.used_seconds
         if used <= 0:
-            used = _fallback_used_seconds(row, acct, now)
+            used = _fallback_used_seconds(row, acct, open_totals, now)
 
         expires_at = trial_expires if trial and trial_expires is not None else row.get("expires_at")
         # One remaining clock: whichever limit is reached first ends the session.
@@ -117,6 +134,11 @@ class GetCustomerSessionHandler:
         if remaining is not None and remaining <= 0:
             expired = True
 
+        accounting_fresh = False
+        if not live_active and open_totals.latest_at is not None:
+            age = (now - _naive_utc(open_totals.latest_at)).total_seconds()
+            accounting_fresh = age <= self._accounting_fresh_seconds
+
         if hidden:
             status = HIDDEN
         elif expired:
@@ -125,26 +147,39 @@ class GetCustomerSessionHandler:
             status = ACTIVE
         elif live_reachable:
             status = DISCONNECTED
-        else:
+        elif accounting_fresh:
+            # The router API is down, but the router is still sending interim
+            # accounting: this is fresh evidence of an active session.
             status = ACTIVE
-        bytes_in = int(acct.get("acctinputoctets") or 0) + (
-            int(live_state.get("bytes_in") or 0) if live_active else 0
-        )
-        bytes_out = int(acct.get("acctoutputoctets") or 0) + (
-            int(live_state.get("bytes_out") or 0) if live_active else 0
+        else:
+            # Do not claim ACTIVE when neither the router API nor fresh
+            # accounting confirms it.
+            status = UNKNOWN
+
+        live_bytes_in = int(live_state.get("bytes_in") or 0) if live_active else 0
+        live_bytes_out = int(live_state.get("bytes_out") or 0) if live_active else 0
+        bytes_in = int(acct.get("acctinputoctets") or 0) + live_bytes_in + open_totals.bytes_in
+        bytes_out = (
+            int(acct.get("acctoutputoctets") or 0)
+            + live_bytes_out
+            + open_totals.bytes_out
         )
         client_ip = (
             live_state.get("address")
             if live_active
-            else acct.get("framedipaddress")
+            else open_totals.client_ip or acct.get("framedipaddress")
         )
         return CustomerSessionDTO(
             status=status,
             branch_id=row.get("branch_id"),
+            branch_name=row.get("branch_name"),
+            branch_location=row.get("branch_location"),
             voucher_code=None if hidden else _mask_code(row.get("code")),
             billing=_billing_label(row["billing_cycle"], row["duration"]),
             max_devices=row.get("max_devices"),
-            started_at=row.get("used_at") or acct.get("acctstarttime"),
+            started_at=row.get("used_at")
+            or acct.get("acctstarttime")
+            or open_totals.started_at,
             expires_at=expires_at,
             used_seconds=max(0, used),
             remaining_seconds=remaining,
@@ -153,13 +188,17 @@ class GetCustomerSessionHandler:
             bytes_out=bytes_out,
             client_ip=client_ip,
             live=live_active,
+            router_reachable=live_reachable,
+            last_updated=now,
         )
 
 
-def _not_found() -> CustomerSessionDTO:
+def _not_found(now: datetime | None = None) -> CustomerSessionDTO:
     return CustomerSessionDTO(
         status=NOT_FOUND,
         branch_id=None,
+        branch_name=None,
+        branch_location=None,
         voucher_code=None,
         billing=None,
         max_devices=None,
@@ -172,6 +211,8 @@ def _not_found() -> CustomerSessionDTO:
         bytes_out=0,
         client_ip=None,
         live=False,
+        router_reachable=False,
+        last_updated=now,
     )
 
 
@@ -180,13 +221,104 @@ def _allowance_seconds(billing_cycle: str, duration: int) -> int:
     return int(duration) * unit
 
 
+@dataclass(frozen=True, slots=True)
+class _OpenAccountingTotals:
+    used_seconds: int = 0
+    bytes_in: int = 0
+    bytes_out: int = 0
+    started_at: datetime | None = None
+    latest_at: datetime | None = None
+    client_ip: str | None = None
+
+
 def _fallback_used_seconds(
-    row: dict[str, Any], acct: dict[str, Any], now: datetime
+    row: dict[str, Any],
+    acct: dict[str, Any],
+    open_totals: _OpenAccountingTotals,
+    now: datetime,
 ) -> int:
-    start = acct.get("acctstarttime") or row.get("used_at")
+    start = (
+        acct.get("acctstarttime")
+        or open_totals.started_at
+        or row.get("used_at")
+    )
+    start = _as_datetime(start)
     if start is None:
         return 0
-    return max(0, int((now - start).total_seconds()))
+    return max(0, int((now - _naive_utc(start)).total_seconds()))
+
+
+def _open_accounting_totals(
+    rows: list[dict[str, Any]], *, exclude_mac: str | None = None
+) -> _OpenAccountingTotals:
+    """Sum open radacct rows, optionally excluding the live session's MAC."""
+    wanted_exclude = _normalise_mac(exclude_mac) if exclude_mac else None
+    used = 0
+    bytes_in = 0
+    bytes_out = 0
+    started_at: datetime | None = None
+    latest_at: datetime | None = None
+    client_ip: str | None = None
+    for row in rows:
+        row_mac = _normalise_mac(row.get("callingstationid"))
+        if wanted_exclude and (not row_mac or row_mac == wanted_exclude):
+            # Empty callingstationid cannot be proven to be a *different*
+            # device, so exclude it with the live MAC rather than double count.
+            continue
+        used += int(row.get("acctsessiontime") or 0)
+        bytes_in += int(row.get("acctinputoctets") or 0)
+        bytes_out += int(row.get("acctoutputoctets") or 0)
+        row_started = _as_datetime(row.get("acctstarttime"))
+        if row_started is not None and (
+            started_at is None or _naive_utc(row_started) < _naive_utc(started_at)
+        ):
+            started_at = row_started
+        row_latest = _as_datetime(row.get("acctupdatetime")) or row_started
+        if row_latest is not None and (
+            latest_at is None or _naive_utc(row_latest) > _naive_utc(latest_at)
+        ):
+            latest_at = row_latest
+        if client_ip is None:
+            candidate = str(row.get("framedipaddress") or "").strip()
+            if candidate:
+                client_ip = candidate
+    return _OpenAccountingTotals(
+        used_seconds=used,
+        bytes_in=bytes_in,
+        bytes_out=bytes_out,
+        started_at=started_at,
+        latest_at=latest_at,
+        client_ip=client_ip,
+    )
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    from datetime import UTC
+
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _normalise_mac(value: Any) -> str:
+    raw = str(value or "").strip().replace("-", ":").replace(".", ":").upper()
+    return raw
 
 
 def _billing_label(billing_cycle: str, duration: int) -> str:

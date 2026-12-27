@@ -15,7 +15,7 @@ def ensure_plan_fits_branch(plan: Plan, branch: Any) -> None:
         ("download", plan.download_speed_mbps, getattr(branch, "download_capacity_mbps", None)),
     )
     for direction, speed, capacity in branches:
-        if capacity is not None and int(speed) > int(capacity):
+        if capacity is not None and float(speed) > float(capacity):
             raise PlanExceedsBranchCapacity(
                 f"Plan {direction} speed ({speed} Mbps) exceeds branch capacity "
                 f"({capacity} Mbps)."
@@ -26,7 +26,7 @@ def ensure_plan_fits_branch(plan: Plan, branch: Any) -> None:
             ("burst download", plan.burst_download_mbps, getattr(branch, "download_capacity_mbps", None)),
         )
         for label, speed, capacity in burst_checks:
-            if capacity is not None and speed is not None and int(speed) > int(capacity):
+            if capacity is not None and speed is not None and float(speed) > float(capacity):
                 raise PlanExceedsBranchCapacity(
                     f"Plan {label} speed ({speed} Mbps) exceeds branch capacity "
                     f"({capacity} Mbps)."

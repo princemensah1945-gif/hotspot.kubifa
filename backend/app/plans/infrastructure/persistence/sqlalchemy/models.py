@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     func,
     text,
@@ -43,8 +44,12 @@ class PlanModel(Base):
     expiry_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default=text("30")
     )
-    upload_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
-    download_speed_mbps: Mapped[int] = mapped_column(Integer, nullable=False)
+    upload_speed_mbps: Mapped[float] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=False
+    )
+    download_speed_mbps: Mapped[float] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=False
+    )
     max_devices: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
@@ -66,24 +71,28 @@ class PlanModel(Base):
         Boolean, nullable=False, default=False, server_default=text("0")
     )
     burst_multiplier: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    burst_upload_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    burst_download_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    burst_threshold_upload_mbps: Mapped[int | None] = mapped_column(
-        Integer, nullable=True
+    burst_upload_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
     )
-    burst_threshold_download_mbps: Mapped[int | None] = mapped_column(
-        Integer, nullable=True
+    burst_download_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
+    )
+    burst_threshold_upload_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
+    )
+    burst_threshold_download_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
     )
     burst_time_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fup_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("0")
     )
     fup_trigger_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    fup_reduced_upload_mbps: Mapped[int | None] = mapped_column(
-        Integer, nullable=True
+    fup_reduced_upload_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
     )
-    fup_reduced_download_mbps: Mapped[int | None] = mapped_column(
-        Integer, nullable=True
+    fup_reduced_download_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("1")

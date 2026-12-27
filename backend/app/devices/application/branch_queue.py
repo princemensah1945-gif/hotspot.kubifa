@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.branches.domain.entities.branch import Branch
+from app.shared.bandwidth import router_rate
 
 #: Per-subqueue PCQ limit (KiB) - fixed by design.
 PCQ_LIMIT_KIB = 50
@@ -83,7 +84,7 @@ def branch_max_limit(branch: Branch) -> str | None:
     download = branch.download_capacity_mbps
     if upload is None or download is None:
         return None
-    return f"{int(upload)}M/{int(download)}M"
+    return f"{router_rate(upload)}/{router_rate(download)}"
 
 
 class BranchQueueProvisioner:
@@ -120,14 +121,14 @@ class BranchQueueProvisioner:
                 down_ok = adapter.ensure_pcq_queue_type(
                     name=down_type,
                     classifier=_PCQ_CLASSIFIER_DOWN,
-                    rate_mbps=int(branch.pcq_download_rate),
+                    rate_mbps=float(branch.pcq_download_rate),
                     limit_kib=PCQ_LIMIT_KIB,
                     total_limit_kib=int(branch.pcq_total_limit_kib),
                 )
                 up_ok = adapter.ensure_pcq_queue_type(
                     name=up_type,
                     classifier=_PCQ_CLASSIFIER_UP,
-                    rate_mbps=int(branch.pcq_upload_rate),
+                    rate_mbps=float(branch.pcq_upload_rate),
                     limit_kib=PCQ_LIMIT_KIB,
                     total_limit_kib=int(branch.pcq_total_limit_kib),
                 )

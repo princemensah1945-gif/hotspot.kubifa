@@ -25,6 +25,7 @@ from app.devices.domain.exceptions import (
     DeviceConnectError,
 )
 from app.core.config import Settings, get_settings
+from app.shared.bandwidth import normalise_mbps, router_rate
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
@@ -65,12 +66,12 @@ def _pcq_payload_variants(
     *,
     name: str,
     classifier: str,
-    rate_mbps: int,
+    rate_mbps: float,
     limit_kib: int,
     total_limit_kib: int,
 ) -> list[tuple[str, dict[str, str]]]:
     """Candidate `/queue/type` payloads, most likely syntax first."""
-    rate = max(0, int(rate_mbps))
+    rate = max(0.0, normalise_mbps(rate_mbps))
     limit = max(1, int(limit_kib))
     total = max(1, int(total_limit_kib))
 
@@ -80,7 +81,7 @@ def _pcq_payload_variants(
         "pcq-classifier": classifier,
         "pcq-limit": f"{limit}KiB",
         "pcq-total-limit": f"{total}KiB",
-        "pcq-rate": f"{rate}M" if rate > 0 else "0",
+        "pcq-rate": router_rate(rate) if rate > 0 else "0",
     }
     numeric = {
         "name": name,
@@ -88,7 +89,9 @@ def _pcq_payload_variants(
         "pcq-classifier": classifier,
         "pcq-limit": str(limit * 1024),
         "pcq-total-limit": str(total * 1024),
-        "pcq-rate": str(rate * 1_000_000) if rate > 0 else "0",
+        "pcq-rate": (
+            str(int(round(rate * 1_000_000))) if rate > 0 else "0"
+        ),
     }
     omitted = dict(numeric)
     omitted.pop("pcq-rate", None)
@@ -108,7 +111,7 @@ def _provision_pcq_queue_type(
     *,
     name: str,
     classifier: str,
-    rate_mbps: int,
+    rate_mbps: float,
     limit_kib: int,
     total_limit_kib: int,
     upsert: Callable[[dict[str, str]], None],
@@ -310,7 +313,7 @@ class MikroTikPort(Protocol):
         *,
         name: str,
         classifier: str,
-        rate_mbps: int,
+        rate_mbps: float,
         limit_kib: int,
         total_limit_kib: int,
     ) -> bool:
@@ -662,7 +665,7 @@ class MikroTikBinaryAdapter:
         *,
         name: str,
         classifier: str,
-        rate_mbps: int,
+        rate_mbps: float,
         limit_kib: int,
         total_limit_kib: int,
     ) -> bool:
@@ -1133,7 +1136,7 @@ class MikroTikRestAdapter:
         *,
         name: str,
         classifier: str,
-        rate_mbps: int,
+        rate_mbps: float,
         limit_kib: int,
         total_limit_kib: int,
     ) -> bool:

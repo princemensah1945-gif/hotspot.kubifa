@@ -17,6 +17,7 @@ import { PlansPage } from '@/plans/pages/PlansPage'
 import { RadiusPage } from '@/radius/pages/RadiusPage'
 import { LiveSessionsPage } from '@/sessions/pages/LiveSessionsPage'
 import { SessionPage } from '@/sessions/pages/SessionPage'
+import { StatusPage } from '@/sessions/pages/StatusPage'
 import { TemplatesPage } from '@/templates/pages/TemplatesPage'
 import { VouchersPage } from '@/vouchers/pages/VouchersPage'
 import { VpnPage } from '@/vpn/pages/VpnPage'
@@ -37,6 +38,9 @@ export function App() {
         {/* Where the router drops the customer after a successful login. */}
         <Route path="/b/:branchId/session" element={<SessionPage />} />
       </Route>
+
+      {/* External HTTPS status page: no admin header/footer/card. */}
+      <Route path="/status" element={<StatusPage />} />
 
       <Route element={<GuestOnly />}>
         <Route path="/login" element={<LoginPage />} />

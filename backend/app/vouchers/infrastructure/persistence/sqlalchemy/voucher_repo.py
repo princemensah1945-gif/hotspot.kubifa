@@ -1057,8 +1057,8 @@ def _to_entity(model: VoucherModel) -> Voucher:
         billing_cycle=BillingCycle(model.billing_cycle),
         duration=model.duration,
         expiry_days=int(model.expiry_days or 30),
-        upload_speed_mbps=model.upload_speed_mbps,
-        download_speed_mbps=model.download_speed_mbps,
+        upload_speed_mbps=float(model.upload_speed_mbps),
+        download_speed_mbps=float(model.download_speed_mbps),
         max_devices=model.max_devices,
         plan_type=model.plan_type or "PAID",
         after_trial_policy=model.after_trial_policy or "CUT_OFF",
@@ -1070,15 +1070,39 @@ def _to_entity(model: VoucherModel) -> Voucher:
         data_limit_gb=model.data_limit_gb,
         burst_enabled=bool(model.burst_enabled),
         burst_multiplier=model.burst_multiplier,
-        burst_upload_mbps=model.burst_upload_mbps,
-        burst_download_mbps=model.burst_download_mbps,
-        burst_threshold_upload_mbps=model.burst_threshold_upload_mbps,
-        burst_threshold_download_mbps=model.burst_threshold_download_mbps,
+        burst_upload_mbps=(
+            float(model.burst_upload_mbps)
+            if model.burst_upload_mbps is not None
+            else None
+        ),
+        burst_download_mbps=(
+            float(model.burst_download_mbps)
+            if model.burst_download_mbps is not None
+            else None
+        ),
+        burst_threshold_upload_mbps=(
+            float(model.burst_threshold_upload_mbps)
+            if model.burst_threshold_upload_mbps is not None
+            else None
+        ),
+        burst_threshold_download_mbps=(
+            float(model.burst_threshold_download_mbps)
+            if model.burst_threshold_download_mbps is not None
+            else None
+        ),
         burst_time_seconds=model.burst_time_seconds,
         fup_enabled=bool(model.fup_enabled),
         fup_trigger_gb=model.fup_trigger_gb,
-        fup_reduced_upload_mbps=model.fup_reduced_upload_mbps,
-        fup_reduced_download_mbps=model.fup_reduced_download_mbps,
+        fup_reduced_upload_mbps=(
+            float(model.fup_reduced_upload_mbps)
+            if model.fup_reduced_upload_mbps is not None
+            else None
+        ),
+        fup_reduced_download_mbps=(
+            float(model.fup_reduced_download_mbps)
+            if model.fup_reduced_download_mbps is not None
+            else None
+        ),
         fup_throttled_at=model.fup_throttled_at,
         batch_id=model.batch_id,
         active_mac=(

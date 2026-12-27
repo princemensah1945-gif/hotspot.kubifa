@@ -269,10 +269,18 @@ def _to_entity(
         timezone=model.timezone,
         device_ip=device_ip or model.device_ip,
         max_clients=capacity if capacity is not None else model.max_clients,
-        upload_capacity_mbps=model.upload_capacity_mbps,
-        download_capacity_mbps=model.download_capacity_mbps,
-        pcq_download_rate=int(model.pcq_download_rate or 0),
-        pcq_upload_rate=int(model.pcq_upload_rate or 0),
+        upload_capacity_mbps=(
+            float(model.upload_capacity_mbps)
+            if model.upload_capacity_mbps is not None
+            else None
+        ),
+        download_capacity_mbps=(
+            float(model.download_capacity_mbps)
+            if model.download_capacity_mbps is not None
+            else None
+        ),
+        pcq_download_rate=float(model.pcq_download_rate or 0),
+        pcq_upload_rate=float(model.pcq_upload_rate or 0),
         pcq_total_limit_kib=int(model.pcq_total_limit_kib or 15000),
         device_status=device_status,
         is_active=model.is_active,

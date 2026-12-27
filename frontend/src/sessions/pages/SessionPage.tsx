@@ -24,20 +24,20 @@ export function SessionPage() {
   const navigate = useNavigate()
 
   const branchId = Number(rawBranchId)
-  const macAddress = searchParams.get('mac') ?? ''
+  const macHint = searchParams.get('mac') ?? null
   const portalPath = Number.isInteger(branchId) ? `/b/${branchId}` : '/'
 
-  const { session, isLoading, error, refresh } = usePublicSession(
-    macAddress || null,
-  )
+  const { session, isLoading, error, refresh } = usePublicSession(macHint, {
+    pollIntervalMs: 15_000,
+  })
   const [isLoggingOut, setIsLoggingOut] = useState(false)
 
   async function handleLogout() {
-    if (!macAddress || isLoggingOut) return
+    if (isLoggingOut) return
 
     setIsLoggingOut(true)
     try {
-      await publicSessionService.logout(macAddress)
+      await publicSessionService.logout()
     } catch {
       // The router may already have dropped the session; never trap the user
       // on this page because of it.
@@ -61,7 +61,9 @@ export function SessionPage() {
               ? 'No active session'
               : session?.status === 'DISCONNECTED'
                 ? 'You are disconnected'
-                : 'You are connected'}
+                : session?.status === 'UNKNOWN'
+                  ? 'Checking your connection'
+                  : 'You are connected'}
       </h1>
 
       <div className="mt-6 grid gap-5 md:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -72,12 +74,7 @@ export function SessionPage() {
             </p>
           ) : null}
 
-          {!macAddress ? (
-            <p className="m-0 text-sm text-[var(--muted)]">
-              Join the hotspot Wi-Fi first - this page shows the session of the
-              device that is connected.
-            </p>
-          ) : isLoading && session === null ? (
+          {isLoading && session === null ? (
             <p className="m-0 text-sm text-[var(--muted)]">Loading your session...</p>
           ) : session === null ? null : session.status === 'NOT_FOUND' ? (
             <>
@@ -108,7 +105,9 @@ export function SessionPage() {
                     ? 'Online'
                     : session.status === 'EXPIRED'
                       ? 'Expired'
-                      : 'Disconnected'}
+                      : session.status === 'UNKNOWN'
+                        ? 'Status unavailable'
+                        : 'Disconnected'}
                 </p>
                 {session.voucher_code ? (
                   <span className="shrink-0 font-mono text-[11px] text-[var(--muted)]">
@@ -147,7 +146,7 @@ export function SessionPage() {
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="m-0 text-sm text-[var(--muted)]">Device</dt>
                   <dd className="m-0 font-mono text-sm font-bold">
-                    {session.client_ip ?? macAddress}
+                    {session.client_ip ?? macHint ?? '-'}
                   </dd>
                 </div>
               </dl>
@@ -169,7 +168,7 @@ export function SessionPage() {
               ) : null}
 
               <div className="mt-5 grid gap-3">
-                {session.status === 'ACTIVE' ? (
+                {session.status === 'ACTIVE' || session.status === 'UNKNOWN' ? (
                   <button
                     type="button"
                     onClick={handleLogout}

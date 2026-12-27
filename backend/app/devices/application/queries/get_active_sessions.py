@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING, Any, Callable
 from app.devices.application.dto import ActiveSessionsDTO, HotspotSessionDTO
 from app.devices.domain.exceptions import DeviceNotFound
 from app.devices.domain.repositories.device_repository import DeviceRepository
+from app.sessions.domain.entities.live_session import normalise_mac
+from app.sessions.domain.repositories.session_repository import (
+    SessionRepository,
+    VoucherLookup,
+)
 from app.shared.clock import utcnow
 
 if TYPE_CHECKING:  # typing only - keeps the domain/infrastructure edge thin
@@ -31,10 +36,12 @@ class GetActiveSessionsHandler:
         *,
         device_repository: DeviceRepository,
         adapter_factory: "AdapterFactory",
+        sessions: SessionRepository | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._devices = device_repository
         self._adapter_factory = adapter_factory
+        self._sessions = sessions
         self._clock = clock
 
     def handle(self, query: GetActiveSessionsQuery) -> ActiveSessionsDTO:
@@ -52,7 +59,17 @@ class GetActiveSessionsHandler:
             except Exception:  # noqa: BLE001 - closing must never mask the result
                 pass
 
-        sessions = [_to_session(row) for row in rows]
+        macs = [
+            mac
+            for mac in (_str_or_none(row.get("mac-address")) for row in rows)
+            if mac
+        ]
+        lookups = (
+            self._sessions.find_vouchers_by_macs(macs)
+            if self._sessions is not None and macs
+            else {}
+        )
+        sessions = [_to_session(row, lookups) for row in rows]
         return ActiveSessionsDTO(
             device_id=device.id or query.device_id,
             host_ip=device.host_ip,
@@ -62,16 +79,30 @@ class GetActiveSessionsHandler:
         )
 
 
-def _to_session(row: dict[str, Any]) -> HotspotSessionDTO:
+def _to_session(
+    row: dict[str, Any], lookups: dict[str, VoucherLookup]
+) -> HotspotSessionDTO:
+    mac_address = _str_or_none(row.get("mac-address"))
+    canonical_mac = normalise_mac(mac_address)
+    lookup = lookups.get(canonical_mac) if canonical_mac else None
+    live_in = _int_or_none(row.get("bytes-in")) or 0
+    live_out = _int_or_none(row.get("bytes-out")) or 0
+    completed_in = int(lookup.used_bytes_in or 0) if lookup else 0
+    completed_out = int(lookup.used_bytes_out or 0) if lookup else 0
+    data_used_in = completed_in + max(0, live_in)
+    data_used_out = completed_out + max(0, live_out)
     return HotspotSessionDTO(
         session_id=str(row.get("id") or row.get(".id") or ""),
         username=str(row.get("user") or row.get("username") or ""),
         ip_address=_str_or_none(row.get("address")),
-        mac_address=_str_or_none(row.get("mac-address")),
+        mac_address=mac_address,
         uptime=_str_or_none(row.get("uptime")),
         bytes_in=_int_or_none(row.get("bytes-in")),
         bytes_out=_int_or_none(row.get("bytes-out")),
         login_by=_str_or_none(row.get("login-by")),
+        data_used_in=data_used_in,
+        data_used_out=data_used_out,
+        data_used_bytes=data_used_in + data_used_out,
     )
 
 

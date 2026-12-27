@@ -123,6 +123,10 @@ from app.devices.infrastructure.persistence.sqlalchemy.nas_repo import (
 from app.devices.infrastructure.persistence.sqlalchemy.reachability_repo import (
     SqlAlchemyReachabilityRepository,
 )
+from app.sessions.domain.repositories.session_repository import SessionRepository
+from app.sessions.infrastructure.persistence.sqlalchemy.session_repo import (
+    SqlAlchemySessionRepository,
+)
 from app.shared.persistence.dependencies import get_db
 
 router = APIRouter(prefix="/devices", tags=["devices"])
@@ -275,12 +279,21 @@ def get_get_device_by_public_id_handler(
     return GetDeviceByPublicIdHandler(device_repository)
 
 
+def get_session_repository(
+    session: Session = Depends(get_db),
+) -> SessionRepository:
+    return SqlAlchemySessionRepository(session)
+
+
 def get_active_sessions_handler(
     device_repository: DeviceRepository = Depends(get_device_repository),
     adapter_factory: MikroTikAdapterFactory = Depends(get_adapter_factory),
+    session_repository: SessionRepository = Depends(get_session_repository),
 ) -> GetActiveSessionsHandler:
     return GetActiveSessionsHandler(
-        device_repository=device_repository, adapter_factory=adapter_factory
+        device_repository=device_repository,
+        adapter_factory=adapter_factory,
+        sessions=session_repository,
     )
 
 
@@ -543,6 +556,9 @@ class HotspotSessionResponse(BaseModel):
     bytes_in: int | None
     bytes_out: int | None
     login_by: str | None
+    data_used_in: int | None = None
+    data_used_out: int | None = None
+    data_used_bytes: int | None = None
 
 
 class ActiveSessionsResponse(BaseModel):

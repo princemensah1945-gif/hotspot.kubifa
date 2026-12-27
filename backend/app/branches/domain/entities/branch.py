@@ -35,12 +35,12 @@ class Branch:
     max_clients: int | None = None
     # Real WAN/backhaul capacity (Mbps). Used to validate plan speeds and to
     # size the aggregate PCQ queue on the branch router.
-    upload_capacity_mbps: int | None = None
-    download_capacity_mbps: int | None = None
+    upload_capacity_mbps: float | None = None
+    download_capacity_mbps: float | None = None
     # Per-branch PCQ queue types on the router (Mbps per user; 0 = no
     # per-user PCQ cap, the branch queue only shares the backhaul fairly).
-    pcq_download_rate: int = 0
-    pcq_upload_rate: int = 0
+    pcq_download_rate: float = 0
+    pcq_upload_rate: float = 0
     # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
     pcq_total_limit_kib: int = 15_000
     device_status: str = "UNKNOWN"
@@ -80,15 +80,16 @@ class Branch:
             ("Upload", self.upload_capacity_mbps),
             ("Download", self.download_capacity_mbps),
         ):
-            if value is not None and not 1 <= int(value) <= 100_000:
+            if value is not None and not 0 < float(value) <= 100_000:
                 raise InvalidBranch(
-                    f"{label} capacity must be between 1 and 100,000 Mbps."
+                    f"{label} capacity must be greater than 0 and at most "
+                    "100,000 Mbps."
                 )
         for label, rate in (
             ("PCQ download", self.pcq_download_rate),
             ("PCQ upload", self.pcq_upload_rate),
         ):
-            if not 0 <= int(rate) <= 100_000:
+            if not 0 <= float(rate) <= 100_000:
                 raise InvalidBranch(
                     f"{label} rate must be between 0 and 100,000 Mbps."
                 )

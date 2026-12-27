@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from app.vouchers.domain.exceptions import VoucherError
+from app.shared.bandwidth import mbps_token
 from app.vouchers.domain.services.radius_limits import (
     data_cap_attributes,
     format_rate_limit,
@@ -86,8 +87,8 @@ class Voucher:
     status: VoucherStatus
     billing_cycle: BillingCycle | str
     duration: int
-    upload_speed_mbps: int
-    download_speed_mbps: int
+    upload_speed_mbps: float
+    download_speed_mbps: float
     max_devices: int
     plan_type: PlanType | str = PlanType.PAID
     #: Calendar days the voucher stays usable after activation (hard expiry).
@@ -101,15 +102,15 @@ class Voucher:
     data_limit_gb: int | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
-    burst_upload_mbps: int | None = None
-    burst_download_mbps: int | None = None
-    burst_threshold_upload_mbps: int | None = None
-    burst_threshold_download_mbps: int | None = None
+    burst_upload_mbps: float | None = None
+    burst_download_mbps: float | None = None
+    burst_threshold_upload_mbps: float | None = None
+    burst_threshold_download_mbps: float | None = None
     burst_time_seconds: int | None = None
     fup_enabled: bool = False
     fup_trigger_gb: int | None = None
-    fup_reduced_upload_mbps: int | None = None
-    fup_reduced_download_mbps: int | None = None
+    fup_reduced_upload_mbps: float | None = None
+    fup_reduced_download_mbps: float | None = None
     fup_throttled_at: datetime | None = None
     batch_id: int | None = None
     # MAC currently authorized for this voucher (None until first redemption).
@@ -258,8 +259,8 @@ class Voucher:
         change; extended limits append a short deterministic suffix.
         """
         base = (
-            f"plan{self.plan_id}-{self.upload_speed_mbps}m-"
-            f"{self.download_speed_mbps}m-{self.max_devices}d"
+            f"plan{self.plan_id}-{mbps_token(self.upload_speed_mbps)}m-"
+            f"{mbps_token(self.download_speed_mbps)}m-{self.max_devices}d"
         )
         if not self.has_extended_limits:
             return base

@@ -43,17 +43,24 @@ function optionalText(value: number | null | undefined): string {
   return value === null || value === undefined ? '' : String(value)
 }
 
+function parseMbps(value: string): number | null {
+  const text = value.trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 function optionalCapacity(value: string): number | null {
   const text = value.trim()
   if (!text) return null
-  return /^\d+$/.test(text) ? Number(text) : Number.NaN
+  return parseMbps(text) ?? Number.NaN
 }
 
 /** PCQ rates: blank means 0 (no per-user PCQ cap). */
 function parsePcqRate(value: string): number {
   const text = value.trim()
   if (!text) return 0
-  return /^\d+$/.test(text) ? Number(text) : Number.NaN
+  return parseMbps(text) ?? Number.NaN
 }
 
 /** PCQ total buffer in KiB (required, >= 1). */
@@ -83,14 +90,19 @@ function validate(values: FormValues): Record<string, string> {
   if (!values.location.trim()) errors.location = 'Location is required.'
   for (const field of ['upload_capacity_mbps', 'download_capacity_mbps'] as const) {
     const parsed = optionalCapacity(values[field])
-    if (parsed !== null && (Number.isNaN(parsed) || parsed < 1 || parsed > 100_000)) {
-      errors[field] = 'Enter capacity in whole Mbps (1 to 100,000) or leave blank.'
+    if (
+      parsed !== null &&
+      (Number.isNaN(parsed) || parsed <= 0 || parsed > 100_000)
+    ) {
+      errors[field] =
+        'Enter capacity in Mbps (greater than 0, up to 2 decimals) or leave blank.'
     }
   }
   for (const field of ['pcq_download_rate', 'pcq_upload_rate'] as const) {
     const parsed = parsePcqRate(values[field])
     if (Number.isNaN(parsed) || parsed < 0 || parsed > 100_000) {
-      errors[field] = 'Enter a per-user cap in whole Mbps (0 to 100,000); 0 = no cap.'
+      errors[field] =
+        'Enter a per-user cap in Mbps (0 to 100,000, up to 2 decimals); 0 = no cap.'
     }
   }
   const kib = parsePcqKib(values.pcq_total_limit_kib)
@@ -298,7 +310,7 @@ export function BranchFormModal({
               id="branch-upload-capacity"
               className={FIELD_CLASS}
               value={values.upload_capacity_mbps}
-              inputMode="numeric"
+              inputMode="decimal"
               placeholder="e.g. 50"
               disabled={isSaving}
               aria-invalid={Boolean(fieldErrors.upload_capacity_mbps)}
@@ -325,7 +337,7 @@ export function BranchFormModal({
               id="branch-download-capacity"
               className={FIELD_CLASS}
               value={values.download_capacity_mbps}
-              inputMode="numeric"
+              inputMode="decimal"
               placeholder="e.g. 50"
               disabled={isSaving}
               aria-invalid={Boolean(fieldErrors.download_capacity_mbps)}
@@ -359,7 +371,7 @@ export function BranchFormModal({
               id="branch-pcq-download-rate"
               className={FIELD_CLASS}
               value={values.pcq_download_rate}
-              inputMode="numeric"
+              inputMode="decimal"
               placeholder="0"
               disabled={isSaving}
               aria-invalid={Boolean(fieldErrors.pcq_download_rate)}
@@ -398,7 +410,7 @@ export function BranchFormModal({
               id="branch-pcq-upload-rate"
               className={FIELD_CLASS}
               value={values.pcq_upload_rate}
-              inputMode="numeric"
+              inputMode="decimal"
               placeholder="0"
               disabled={isSaving}
               aria-invalid={Boolean(fieldErrors.pcq_upload_rate)}

@@ -6,22 +6,23 @@ values identically and can be unit-tested without a database.
 
 from __future__ import annotations
 
+from app.shared.bandwidth import router_rate
 from app.shared.units import GIGABYTE_BYTES, GIGAWORD_BYTES
 
 
 def format_rate_limit(
-    upload_speed_mbps: int,
-    download_speed_mbps: int,
+    upload_speed_mbps: float,
+    download_speed_mbps: float,
     *,
     burst_enabled: bool = False,
-    burst_upload_mbps: int | None = None,
-    burst_download_mbps: int | None = None,
-    burst_threshold_upload_mbps: int | None = None,
-    burst_threshold_download_mbps: int | None = None,
+    burst_upload_mbps: float | None = None,
+    burst_download_mbps: float | None = None,
+    burst_threshold_upload_mbps: float | None = None,
+    burst_threshold_download_mbps: float | None = None,
     burst_time_seconds: int | None = None,
 ) -> str:
     """Return the MikroTik-Rate-Limit value for a voucher/plan snapshot."""
-    base = f"{upload_speed_mbps}M/{download_speed_mbps}M"
+    base = f"{router_rate(upload_speed_mbps)}/{router_rate(download_speed_mbps)}"
     if not burst_enabled:
         return base
 
@@ -31,8 +32,9 @@ def format_rate_limit(
     thresh_down = burst_threshold_download_mbps or download_speed_mbps
     burst_time = burst_time_seconds or 0
     return (
-        f"{base} {burst_up}M/{burst_down}M "
-        f"{thresh_up}M/{thresh_down}M {burst_time}/{burst_time}"
+        f"{base} {router_rate(burst_up)}/{router_rate(burst_down)} "
+        f"{router_rate(thresh_up)}/{router_rate(thresh_down)} "
+        f"{burst_time}/{burst_time}"
     )
 
 

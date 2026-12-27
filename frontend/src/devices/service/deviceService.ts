@@ -101,6 +101,9 @@ export interface HotspotSession {
   bytes_in: number | null
   bytes_out: number | null
   login_by: string | null
+  data_used_in?: number | null
+  data_used_out?: number | null
+  data_used_bytes?: number | null
 }
 
 export interface ActiveSessionsResponse {

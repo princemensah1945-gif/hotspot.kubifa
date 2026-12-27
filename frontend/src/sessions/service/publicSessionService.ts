@@ -13,11 +13,14 @@ export type CustomerSessionStatus =
   | 'DISCONNECTED'
   | 'EXPIRED'
   | 'HIDDEN'
+  | 'UNKNOWN'
   | 'NOT_FOUND'
 
 export interface CustomerSession {
   status: CustomerSessionStatus
   branch_id: number | null
+  branch_name: string | null
+  branch_location: string | null
   voucher_code: string | null
   /** "2 hours" / "3 days" - the plan snapshot stored on the voucher. */
   billing: string | null
@@ -31,6 +34,8 @@ export interface CustomerSession {
   bytes_out: number
   client_ip: string | null
   live: boolean
+  router_reachable: boolean
+  last_updated: string | null
 }
 
 export interface LogoutResponse {
@@ -38,9 +43,14 @@ export interface LogoutResponse {
 }
 
 export const publicSessionService = {
-  get(macAddress: string, signal?: AbortSignal): Promise<CustomerSession> {
-    const query = new URLSearchParams({ mac_address: macAddress })
-    return apiFetch<CustomerSession>(`/public/session?${query.toString()}`, {
+  get(
+    macAddress?: string | null,
+    signal?: AbortSignal,
+  ): Promise<CustomerSession> {
+    const query = macAddress
+      ? `?${new URLSearchParams({ mac_address: macAddress }).toString()}`
+      : ''
+    return apiFetch<CustomerSession>(`/public/session${query}`, {
       signal,
       authRetry: false,
       notifyUnauthorized: false,
@@ -48,10 +58,10 @@ export const publicSessionService = {
   },
 
   /** Removes the live session from the router's active table. */
-  logout(macAddress: string): Promise<LogoutResponse> {
+  logout(macAddress?: string | null): Promise<LogoutResponse> {
     return apiFetch<LogoutResponse>('/public/session/logout', {
       method: 'POST',
-      body: { mac_address: macAddress },
+      body: macAddress ? { mac_address: macAddress } : {},
       authRetry: false,
       notifyUnauthorized: false,
     })

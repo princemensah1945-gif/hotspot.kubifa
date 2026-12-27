@@ -116,11 +116,39 @@ add_index_if_missing() {
 	fi
 }
 
+# Decimal Mbps support (e.g. 2.4, 1.2). New schemas create DECIMAL(10,2)
+# directly; existing INT columns are widened once, guarded by information_schema.
+ensure_decimal_mbps_column() {
+	table="$1"; column="$2"; extra="$3"
+	type=$(mysql_app -N -e "SELECT DATA_TYPE FROM information_schema.COLUMNS
+	  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$table' AND COLUMN_NAME = '$column'")
+	if [ -n "$type" ] && [ "$type" != "decimal" ]; then
+		echo "db-init: widening $table.$column to DECIMAL(10,2)"
+		mysql_app -e "ALTER TABLE \`$table\` MODIFY COLUMN \`$column\` DECIMAL(10,2) $extra;"
+	fi
+}
+
 # Per-branch PCQ queue types: 0 = no per-user cap; buffer in KiB
 # (50 KiB per expected concurrent user, 15000 ~ 300 users).
 add_column_if_missing branches pcq_download_rate "INT NOT NULL DEFAULT 0" download_capacity_mbps
 add_column_if_missing branches pcq_upload_rate "INT NOT NULL DEFAULT 0" pcq_download_rate
 add_column_if_missing branches pcq_total_limit_kib "INT NOT NULL DEFAULT 15000" pcq_upload_rate
+
+ensure_decimal_mbps_column branches upload_capacity_mbps "NULL DEFAULT NULL"
+ensure_decimal_mbps_column branches download_capacity_mbps "NULL DEFAULT NULL"
+ensure_decimal_mbps_column branches pcq_download_rate "NOT NULL DEFAULT 0"
+ensure_decimal_mbps_column branches pcq_upload_rate "NOT NULL DEFAULT 0"
+
+for table in plans vouchers; do
+	ensure_decimal_mbps_column "$table" upload_speed_mbps "NOT NULL"
+	ensure_decimal_mbps_column "$table" download_speed_mbps "NOT NULL"
+	ensure_decimal_mbps_column "$table" burst_upload_mbps "NULL DEFAULT NULL"
+	ensure_decimal_mbps_column "$table" burst_download_mbps "NULL DEFAULT NULL"
+	ensure_decimal_mbps_column "$table" burst_threshold_upload_mbps "NULL DEFAULT NULL"
+	ensure_decimal_mbps_column "$table" burst_threshold_download_mbps "NULL DEFAULT NULL"
+	ensure_decimal_mbps_column "$table" fup_reduced_upload_mbps "NULL DEFAULT NULL"
+	ensure_decimal_mbps_column "$table" fup_reduced_download_mbps "NULL DEFAULT NULL"
+done
 
 # Expired-voucher retention: `expired_at` is the single terminal timestamp the
 # nightly purge ages on (existing EXPIRED rows are backfilled from the best

@@ -17,10 +17,10 @@ class BranchDTO:
     hotspot_subnets: list[str]
     device_ip: str | None
     max_clients: int | None
-    upload_capacity_mbps: int | None
-    download_capacity_mbps: int | None
-    pcq_download_rate: int
-    pcq_upload_rate: int
+    upload_capacity_mbps: float | None
+    download_capacity_mbps: float | None
+    pcq_download_rate: float
+    pcq_upload_rate: float
     pcq_total_limit_kib: int
     device_status: str
     is_active: bool

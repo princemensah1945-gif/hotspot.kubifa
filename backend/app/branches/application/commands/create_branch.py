@@ -15,10 +15,10 @@ class CreateBranchCommand:
     location: str
     timezone: str = "UTC"
     subnet: str | None = None
-    upload_capacity_mbps: int | None = None
-    download_capacity_mbps: int | None = None
-    pcq_download_rate: int = 0
-    pcq_upload_rate: int = 0
+    upload_capacity_mbps: float | None = None
+    download_capacity_mbps: float | None = None
+    pcq_download_rate: float = 0
+    pcq_upload_rate: float = 0
     pcq_total_limit_kib: int = 15_000
     is_active: bool = True
 

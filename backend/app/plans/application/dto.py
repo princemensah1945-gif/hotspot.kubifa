@@ -18,8 +18,8 @@ class PlanDTO:
     billing_cycle: str
     duration: int
     expiry_days: int
-    upload_speed_mbps: int
-    download_speed_mbps: int
+    upload_speed_mbps: float
+    download_speed_mbps: float
     max_devices: int
     is_active: bool
     plan_type: str
@@ -30,15 +30,15 @@ class PlanDTO:
     data_limit_gb: int | None
     burst_enabled: bool
     burst_multiplier: int | None
-    burst_upload_mbps: int | None
-    burst_download_mbps: int | None
-    burst_threshold_upload_mbps: int | None
-    burst_threshold_download_mbps: int | None
+    burst_upload_mbps: float | None
+    burst_download_mbps: float | None
+    burst_threshold_upload_mbps: float | None
+    burst_threshold_download_mbps: float | None
     burst_time_seconds: int | None
     fup_enabled: bool
     fup_trigger_gb: int | None
-    fup_reduced_upload_mbps: int | None
-    fup_reduced_download_mbps: int | None
+    fup_reduced_upload_mbps: float | None
+    fup_reduced_download_mbps: float | None
     created_at: datetime | None
     updated_at: datetime | None
 

@@ -25,8 +25,11 @@ _VOUCHER_SQL = text(
            v.deactivated_at,
            v.status,
            v.mac_address,
-           v.plan_type
+           v.plan_type,
+           b.name AS branch_name,
+           b.location AS branch_location
       FROM vouchers v
+      LEFT JOIN branches b ON b.id = v.branch_id
      WHERE v.id = :voucher_id
      LIMIT 1
     """
@@ -43,6 +46,26 @@ _ACCOUNTING_SQL = text(
       FROM radacct r
      WHERE r.username = :username
        AND r.acctstoptime IS NOT NULL
+    """
+)
+
+# Current, still-open sessions. RouterOS sends interim updates every 5 minutes
+# (configured on the hotspot server profile), so these rows carry recent usage
+# even when the router API cannot be reached. Grouped by MAC so the caller can
+# exclude the current live session rather than double counting its counters.
+_OPEN_ACCOUNTING_SQL = text(
+    """
+    SELECT r.callingstationid AS callingstationid,
+           COALESCE(SUM(r.acctsessiontime), 0) AS acctsessiontime,
+           COALESCE(SUM(r.acctinputoctets), 0) AS acctinputoctets,
+           COALESCE(SUM(r.acctoutputoctets), 0) AS acctoutputoctets,
+           MIN(r.acctstarttime) AS acctstarttime,
+           MAX(r.acctupdatetime) AS acctupdatetime,
+           MAX(r.framedipaddress) AS framedipaddress
+      FROM radacct r
+     WHERE r.username = :username
+       AND r.acctstoptime IS NULL
+     GROUP BY r.callingstationid
     """
 )
 
@@ -71,7 +94,13 @@ class SqlAlchemyCustomerSessionReader:
                 .mappings()
                 .first()
             )
+            open_acct = (
+                connection.execute(_OPEN_ACCOUNTING_SQL, {"username": username})
+                .mappings()
+                .all()
+            )
 
         payload = dict(voucher)
         payload["acct"] = dict(acct) if acct is not None else None
+        payload["open_acct"] = [dict(row) for row in open_acct]
         return payload

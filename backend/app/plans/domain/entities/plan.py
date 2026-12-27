@@ -61,8 +61,8 @@ class Plan:
     price_minor: int
     billing_cycle: BillingCycle | str
     duration: int
-    upload_speed_mbps: int
-    download_speed_mbps: int
+    upload_speed_mbps: float
+    download_speed_mbps: float
     max_devices: int = 1
     #: Calendar days a voucher stays usable after activation (hard expiry).
     expiry_days: int = 30
@@ -76,15 +76,15 @@ class Plan:
     data_limit_gb: int | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
-    burst_upload_mbps: int | None = None
-    burst_download_mbps: int | None = None
-    burst_threshold_upload_mbps: int | None = None
-    burst_threshold_download_mbps: int | None = None
+    burst_upload_mbps: float | None = None
+    burst_download_mbps: float | None = None
+    burst_threshold_upload_mbps: float | None = None
+    burst_threshold_download_mbps: float | None = None
     burst_time_seconds: int | None = None
     fup_enabled: bool = False
     fup_trigger_gb: int | None = None
-    fup_reduced_upload_mbps: int | None = None
-    fup_reduced_download_mbps: int | None = None
+    fup_reduced_upload_mbps: float | None = None
+    fup_reduced_download_mbps: float | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -176,14 +176,14 @@ class Plan:
             self.burst_download_mbps = (
                 self.download_speed_mbps * self.burst_multiplier
             )
-        if not self.burst_upload_mbps or self.burst_upload_mbps < 1:
-            raise InvalidPlan("Burst upload speed must be at least 1 Mbps.")
-        if not self.burst_download_mbps or self.burst_download_mbps < 1:
-            raise InvalidPlan("Burst download speed must be at least 1 Mbps.")
-        if not self.burst_threshold_upload_mbps or self.burst_threshold_upload_mbps < 1:
-            raise InvalidPlan("Burst threshold upload must be at least 1 Mbps.")
-        if not self.burst_threshold_download_mbps or self.burst_threshold_download_mbps < 1:
-            raise InvalidPlan("Burst threshold download must be at least 1 Mbps.")
+        if not self.burst_upload_mbps or self.burst_upload_mbps <= 0:
+            raise InvalidPlan("Burst upload speed must be greater than 0 Mbps.")
+        if not self.burst_download_mbps or self.burst_download_mbps <= 0:
+            raise InvalidPlan("Burst download speed must be greater than 0 Mbps.")
+        if not self.burst_threshold_upload_mbps or self.burst_threshold_upload_mbps <= 0:
+            raise InvalidPlan("Burst threshold upload must be greater than 0 Mbps.")
+        if not self.burst_threshold_download_mbps or self.burst_threshold_download_mbps <= 0:
+            raise InvalidPlan("Burst threshold download must be greater than 0 Mbps.")
         if self.burst_threshold_upload_mbps > self.burst_upload_mbps:
             raise InvalidPlan("Burst threshold upload cannot exceed burst upload.")
         if self.burst_threshold_download_mbps > self.burst_download_mbps:
@@ -200,10 +200,10 @@ class Plan:
             )
         if not self.fup_trigger_gb or self.fup_trigger_gb < 1:
             raise InvalidPlan("FUP trigger must be at least 1 GB.")
-        if not self.fup_reduced_upload_mbps or self.fup_reduced_upload_mbps < 1:
-            raise InvalidPlan("FUP reduced upload must be at least 1 Mbps.")
-        if not self.fup_reduced_download_mbps or self.fup_reduced_download_mbps < 1:
-            raise InvalidPlan("FUP reduced download must be at least 1 Mbps.")
+        if not self.fup_reduced_upload_mbps or self.fup_reduced_upload_mbps <= 0:
+            raise InvalidPlan("FUP reduced upload must be greater than 0 Mbps.")
+        if not self.fup_reduced_download_mbps or self.fup_reduced_download_mbps <= 0:
+            raise InvalidPlan("FUP reduced download must be greater than 0 Mbps.")
 
     # ------------------------------------------------------------ behaviour --
     def change(self, **changes: object) -> "Plan":

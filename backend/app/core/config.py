@@ -186,8 +186,17 @@ class Settings(BaseSettings):
     public_rate_limit_enabled: bool = Field(default=True)
     public_purchase_rate_limit_attempts: int = Field(default=10)
     public_redeem_rate_limit_attempts: int = Field(default=10)
+    # Per customer cookie (voucher + MAC) polling bucket: 15s polling is
+    # 4 requests/minute.
     public_session_rate_limit_attempts: int = Field(default=60)
+    # Per public IP bucket. Behind a hotspot router every customer shares the
+    # router's WAN IP at Cloudflare, so this is deliberately much larger than
+    # the per-customer bucket.
+    public_session_ip_rate_limit_attempts: int = Field(default=600)
     public_rate_limit_window_seconds: int = Field(default=60)
+    # RouterOS sends interim accounting every 5 minutes. When the router API is
+    # unreachable, open radacct rows younger than this still confirm a session.
+    public_session_accounting_fresh_seconds: int = Field(default=600)
     # Only these reverse-proxy peers may supply CF-Connecting-IP / X-Forwarded-For.
     trusted_proxies: str = Field(
         default="127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8"
@@ -388,8 +397,10 @@ class Settings(BaseSettings):
             self.public_purchase_rate_limit_attempts <= 0
             or self.public_redeem_rate_limit_attempts <= 0
             or self.public_session_rate_limit_attempts <= 0
+            or self.public_session_ip_rate_limit_attempts <= 0
             or self.public_rate_limit_window_seconds <= 0
             or self.public_redeem_cooldown_seconds <= 0
+            or self.public_session_accounting_fresh_seconds <= 0
         ):
             raise ValueError("Public rate-limit values must be positive.")
         return self

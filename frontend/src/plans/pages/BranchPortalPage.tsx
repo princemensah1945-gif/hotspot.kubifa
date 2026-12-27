@@ -41,7 +41,6 @@ function sanitizePaymentToken(raw: string | null): string | null {
 async function connectVoucherToRouter(
   voucherCode: string,
   handoffToken: string,
-  branchId: number,
 ): Promise<void> {
   const handoff = await publicVoucherService.handoff({
     voucher_code: voucherCode,
@@ -51,12 +50,11 @@ async function connectVoucherToRouter(
     throw new Error('Router login endpoint is not available')
   }
   const loginUrl = parseAllowedRouterLoginUrl(handoff.router_login_url)
-  const sessionPath = `/b/${branchId}/session`
   submitToRouter(
     loginUrl,
     handoff.username,
     handoff.password,
-    new URL(sessionPath, window.location.origin).toString(),
+    new URL('/status', window.location.origin).toString(),
   )
 }
 
@@ -240,7 +238,6 @@ export function BranchPortalPage() {
       await connectVoucherToRouter(
         claimedVoucherCode,
         claimedHandoffToken,
-        parsedBranchId,
       )
     } catch (cause) {
       const reason =
@@ -284,7 +281,6 @@ export function BranchPortalPage() {
             await connectVoucherToRouter(
               result.voucher_code,
               result.handoff_token,
-              parsedBranchId,
             )
             clearPendingPayment()
             if (!cancelled) setPaymentState('done')

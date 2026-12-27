@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.admin.controller import get_rate_limiter
@@ -22,7 +22,11 @@ from app.devices.presentation.http.infrastructure_router import (
     get_adapter_factory,
     get_device_repository,
 )
-from app.sessions.application.commands.kick_session import KickSessionCommand
+from app.sessions.application.commands.customer_logout import (
+    CustomerLogoutCommand,
+    CustomerLogoutHandler,
+    CustomerLogoutOutcome,
+)
 from app.sessions.application.queries.customer_session import (
     GetCustomerSessionHandler,
 )
@@ -40,6 +44,8 @@ from app.shared.customer_auth import (
     CUSTOMER_SESSION_COOKIE,
     verify_customer_token,
 )
+from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
+from app.vouchers.presentation.http.voucher_router import get_voucher_repository
 from app.shared.rate_limiter import (
     RateLimiter,
     RateLimitExceeded,
@@ -68,6 +74,25 @@ def get_customer_session_handler(
     return GetCustomerSessionHandler(
         reader=SqlAlchemyCustomerSessionReader(),
         live_reader=live_reader,
+        accounting_fresh_seconds=get_settings().public_session_accounting_fresh_seconds,
+    )
+
+
+def get_coa_sender() -> PyradCoaSender:
+    return PyradCoaSender()
+
+
+def get_customer_logout_handler(
+    vouchers=Depends(get_voucher_repository),
+    coa_sender: PyradCoaSender = Depends(get_coa_sender),
+    live_reader: RouterLiveSessionProvider = Depends(get_live_session_provider),
+    kick_handler: KickSessionHandler = Depends(get_kick_handler),
+) -> CustomerLogoutHandler:
+    return CustomerLogoutHandler(
+        vouchers=vouchers,
+        coa_sender=coa_sender,
+        live_reader=live_reader,
+        kick_handler=kick_handler,
     )
 
 
@@ -87,9 +112,12 @@ def enforce_session_rate_limit(
     result = limiter.consume(
         [public_session_ip_key(_client_ip(request))],
         policy=RateLimitPolicy(
-            limit=settings.public_session_rate_limit_attempts,
+            limit=settings.public_session_ip_rate_limit_attempts,
             window_seconds=settings.public_rate_limit_window_seconds,
         ),
+        # Session polling is a read: keep it available during a Redis outage.
+        # (Redeem/purchase remain fail-closed.)
+        fail_closed=False,
     )
     if not result.allowed:
         raise RateLimitExceeded(
@@ -114,6 +142,8 @@ def _enforce_session_identity_rate_limit(
             limit=settings.public_session_rate_limit_attempts,
             window_seconds=settings.public_rate_limit_window_seconds,
         ),
+        # Cookie-bound bucket: explicit fail-open on Redis failure for reads.
+        fail_closed=False,
     )
     if not result.allowed:
         raise RateLimitExceeded(
@@ -128,6 +158,8 @@ class CustomerSessionResponse(BaseModel):
 
     status: str
     branch_id: int | None
+    branch_name: str | None = None
+    branch_location: str | None = None
     voucher_code: str | None
     billing: str | None
     max_devices: int | None
@@ -140,12 +172,15 @@ class CustomerSessionResponse(BaseModel):
     bytes_out: int
     client_ip: str | None
     live: bool = False
+    router_reachable: bool = False
+    last_updated: datetime | None = None
 
 
 class LogoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    mac_address: str = Field(min_length=1, max_length=32)
+    # Optional: when omitted the MAC is derived from the signed cookie.
+    mac_address: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class LogoutResponse(BaseModel):
@@ -198,6 +233,16 @@ def _verify_router_binding(
     return router_id_int
 
 
+def _session_mac(session: dict) -> MacAddress:
+    token_mac = str(session.get("mac") or "")
+    try:
+        return MacAddress(token_mac)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=403, detail="Session is malformed."
+        ) from exc
+
+
 @router.get(
     "/session",
     response_model=CustomerSessionResponse,
@@ -206,24 +251,21 @@ def _verify_router_binding(
 )
 def customer_session(
     request: Request,
+    response: Response,
     mac_address: str | None = Query(default=None, max_length=32),
     handler: GetCustomerSessionHandler = Depends(get_customer_session_handler),
     devices=Depends(get_device_repository),
     limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> CustomerSessionResponse:
     session = _require_customer_session(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     _enforce_session_identity_rate_limit(limiter, session)
-    token_mac = str(session.get("mac") or "")
+    mac = _session_mac(session)
     if mac_address is not None:
         mac = MacAddress(mac_address)  # 400 when malformed
         _verify_binding(request, session, mac)
     else:
-        try:
-            mac = MacAddress(token_mac)
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=403, detail="Session is malformed."
-            ) from exc
         _verify_binding(request, session, mac)
     _verify_router_binding(devices, session)
 
@@ -242,17 +284,25 @@ def customer_session(
     summary="Disconnect this MAC from the router's active session table",
 )
 def logout_session(
-    payload: LogoutRequest,
     request: Request,
-    handler: KickSessionHandler = Depends(get_kick_handler),
+    response: Response,
+    payload: LogoutRequest | None = None,
+    handler: CustomerLogoutHandler = Depends(get_customer_logout_handler),
     devices=Depends(get_device_repository),
     limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> LogoutResponse:
     session = _require_customer_session(request)
     _enforce_session_identity_rate_limit(limiter, session)
-    mac = MacAddress(payload.mac_address)
-    _verify_binding(request, session, mac)
+    cookie_mac = _session_mac(session)
+    if payload is not None and payload.mac_address:
+        mac = MacAddress(payload.mac_address)
+        _verify_binding(request, session, mac)
+    else:
+        mac = cookie_mac
+        _verify_binding(request, session, mac)
     device_id = _verify_router_binding(devices, session, require=True)
+    device = devices.get(device_id) if device_id is not None else None
+    device_ip = str(getattr(device, "host_ip", "") or "").strip() or None
     client_ip = _client_ip(request)
     audit = {
         "voucher_id": session.get("voucher_id"),
@@ -262,15 +312,28 @@ def logout_session(
         "client_ip": client_ip,
     }
     try:
-        result = handler.handle(
-            KickSessionCommand(mac=mac.value, device_id=device_id)
+        outcome: CustomerLogoutOutcome = handler.handle(
+            CustomerLogoutCommand(
+                voucher_id=int(session.get("voucher_id") or 0),
+                mac=mac.value,
+                branch_id=int(session.get("branch_id") or 0),
+                router_id=int(device_id or 0),
+                device_ip=device_ip,
+            )
         )
     except Exception:
         logger.warning("public_session_logout failed %s", audit, exc_info=True)
         raise
     logger.info(
-        "public_session_logout outcome=%s %s",
-        "kicked" if result.kicked else "not_kicked",
+        "public_session_logout outcome=%s method=%s coa_attempted=%s "
+        "coa_ack=%s verified_offline=%s %s",
+        "kicked" if outcome.kicked else "not_kicked",
+        outcome.method,
+        outcome.coa_attempted,
+        outcome.coa_acknowledged,
+        outcome.verified_offline,
         audit,
     )
-    return LogoutResponse(kicked=result.kicked)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return LogoutResponse(kicked=outcome.kicked)

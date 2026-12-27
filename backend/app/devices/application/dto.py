@@ -155,6 +155,9 @@ class HotspotSessionDTO:
     bytes_in: int | None
     bytes_out: int | None
     login_by: str | None
+    data_used_in: int = 0
+    data_used_out: int = 0
+    data_used_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)

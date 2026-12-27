@@ -16,10 +16,10 @@ class UpdateBranchCommand:
     location: str | None = None
     timezone: str | None = None
     subnet: str | None = None
-    upload_capacity_mbps: int | None = None
-    download_capacity_mbps: int | None = None
-    pcq_download_rate: int | None = None
-    pcq_upload_rate: int | None = None
+    upload_capacity_mbps: float | None = None
+    download_capacity_mbps: float | None = None
+    pcq_download_rate: float | None = None
+    pcq_upload_rate: float | None = None
     pcq_total_limit_kib: int | None = None
     is_active: bool | None = None
 

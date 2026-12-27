@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useParams } from 'react-router-dom'
 
 import { ApiError } from '@/core/api/client'
 import { styles } from '@/core/global_theme/styles'
@@ -75,8 +74,6 @@ interface VoucherCardProps {
 }
 
 export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
-  const { branchId } = useParams<{ branchId?: string }>()
-
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isActivating, setIsActivating] = useState(false)
@@ -108,8 +105,7 @@ export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
    * `dst` or any other URL supplied in the public query string.
    */
   function statusDestination(): string {
-    const path = branchId ? `/b/${branchId}/session` : '/'
-    return new URL(path, window.location.origin).toString()
+    return new URL('/status', window.location.origin).toString()
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {

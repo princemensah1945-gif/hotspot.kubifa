@@ -38,8 +38,8 @@ class PublicPlanResponse(BaseModel):
     billing_cycle: str
     duration: int
     expiry_days: int = 30
-    upload_speed_mbps: int
-    download_speed_mbps: int
+    upload_speed_mbps: float
+    download_speed_mbps: float
     max_devices: int
     plan_type: str
     idle_timeout_minutes: int | None

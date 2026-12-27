@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     Index,
     Integer,
+    Numeric,
     String,
     UniqueConstraint,
     func,
@@ -44,14 +45,24 @@ class BranchModel(Base):
     # Client limit reported by the device; NULL means not known yet.
     max_clients: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Real WAN/backhaul capacity in Mbps (used for plan validation + PCQ).
-    upload_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    download_capacity_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Per-branch PCQ queue types on the router (Mbps per user, 0 = no cap).
-    pcq_download_rate: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0")
+    upload_capacity_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
     )
-    pcq_upload_rate: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0")
+    download_capacity_mbps: Mapped[float | None] = mapped_column(
+        Numeric(10, 2, asdecimal=False), nullable=True
+    )
+    # Per-branch PCQ queue types on the router (Mbps per user, 0 = no cap).
+    pcq_download_rate: Mapped[float] = mapped_column(
+        Numeric(10, 2, asdecimal=False),
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    pcq_upload_rate: Mapped[float] = mapped_column(
+        Numeric(10, 2, asdecimal=False),
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )
     # Total PCQ buffer in KiB (50 KiB per expected concurrent user).
     pcq_total_limit_kib: Mapped[int] = mapped_column(
