@@ -70,6 +70,17 @@ _OPEN_ACCOUNTING_SQL = text(
 )
 
 
+_BINDINGS_SQL = text(
+    """
+    SELECT mac_address
+      FROM voucher_device_bindings
+     WHERE voucher_id = :voucher_id
+       AND state = 'ACTIVE'
+     ORDER BY bound_at ASC, id ASC
+    """
+)
+
+
 class SqlAlchemyCustomerSessionReader:
     def __init__(self, engine: Engine | None = None) -> None:
         self._engine = engine
@@ -99,8 +110,19 @@ class SqlAlchemyCustomerSessionReader:
                 .mappings()
                 .all()
             )
+            try:
+                binding_rows = (
+                    connection.execute(
+                        _BINDINGS_SQL, {"voucher_id": voucher_id}
+                    )
+                    .scalars()
+                    .all()
+                )
+            except Exception:  # noqa: BLE001 - legacy DBs before migration
+                binding_rows = []
 
         payload = dict(voucher)
         payload["acct"] = dict(acct) if acct is not None else None
         payload["open_acct"] = [dict(row) for row in open_acct]
+        payload["active_bindings"] = [str(mac) for mac in binding_rows if mac]
         return payload

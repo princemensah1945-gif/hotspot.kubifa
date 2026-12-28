@@ -51,12 +51,20 @@ class PyradCoaSender:
         self._max_attempts = max(1, int(max_attempts))
         self._retry_delay = max(0.0, float(retry_delay_seconds))
 
-    def disconnect(self, *, username: str, device_ip: str) -> bool:
+    def disconnect(
+        self,
+        *,
+        username: str,
+        device_ip: str,
+        mac_address: str | None = None,
+    ) -> bool:
+        extra = {"Calling-Station-Id": str(mac_address).upper()} if mac_address else None
         return self._send(
             code=_DISCONNECT_REQUEST,
             username=username,
             device_ip=device_ip,
             action="disconnect",
+            extra=extra,
         )
 
     def change_rate_limit(

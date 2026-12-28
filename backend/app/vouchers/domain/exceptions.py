@@ -88,6 +88,71 @@ class VoucherInUse(VoucherError):
     default_message = "This voucher is currently active on another device."
 
 
+class VoucherSwitchRequired(VoucherInUse):
+    """At capacity: the customer must explicitly confirm a switch."""
+
+    code = "voucher_switch_required"
+    http_status = 409
+    default_message = "This voucher is currently in use on another device."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        max_devices: int = 1,
+        active_devices: int = 1,
+        cooldown_seconds: int = 0,
+    ) -> None:
+        super().__init__(
+            message,
+            extra={
+                "max_devices": int(max_devices),
+                "active_devices": int(active_devices),
+                "cooldown_seconds": max(0, int(cooldown_seconds)),
+            },
+        )
+
+
+class VoucherTrialNotSwitchable(VoucherError):
+    code = "voucher_trial_not_switchable"
+    http_status = 403
+    default_message = "Free trial vouchers cannot be switched to another device."
+
+
+class VoucherDeviceNotVerified(VoucherError):
+    code = "device_not_verified"
+    http_status = 403
+    default_message = "This device could not be verified on the branch hotspot network."
+
+
+class VoucherSwitchCooldown(VoucherError):
+    code = "switch_cooldown"
+    http_status = 429
+    default_message = "Please wait before switching this voucher again."
+
+    def __init__(self, retry_after: int) -> None:
+        retry_after = max(1, int(retry_after))
+        super().__init__(
+            headers={"Retry-After": str(retry_after)},
+            extra={
+                "retry_after": retry_after,
+                "cooldown_seconds": retry_after,
+            },
+        )
+
+
+class VoucherSwitchConflict(VoucherError):
+    code = "switch_conflict"
+    http_status = 409
+    default_message = "A switch for this voucher is already in progress. Please try again."
+
+
+class VoucherRouterUnavailable(VoucherError):
+    code = "router_unreachable"
+    http_status = 503
+    default_message = "The branch router could not be reached to verify this device. Please try again."
+
+
 class VoucherNotVoidable(VoucherError):
     code = "voucher_not_voidable"
     http_status = 409

@@ -33,6 +33,9 @@ class RouterMacVerifier:
                     *adapter.list_arp(),
                     *adapter.list_active_sessions(),
                 ]
+                list_hosts = getattr(adapter, "list_hotspot_hosts", None)
+                if callable(list_hosts):
+                    rows.extend(list_hosts())
             except DeviceError:
                 continue
             except Exception:  # noqa: BLE001 - one bad router must not hide another

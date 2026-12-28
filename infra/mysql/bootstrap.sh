@@ -154,11 +154,52 @@ done
 # nightly purge ages on (existing EXPIRED rows are backfilled from the best
 # available column so a deploy can purge immediately).
 add_column_if_missing vouchers expired_at "DATETIME NULL" deactivated_at
+add_column_if_missing vouchers last_switched_at "DATETIME NULL" expires_at
 add_index_if_missing vouchers ix_vouchers_status_expired_at "(status, expired_at)"
 echo "db-init: backfilling vouchers.expired_at for EXPIRED rows"
 mysql_app -e "UPDATE vouchers
   SET expired_at = COALESCE(deactivated_at, expires_at, used_at, updated_at, created_at)
   WHERE status = 'EXPIRED' AND expired_at IS NULL";
+
+# Multi-device voucher bindings. The init script creates this on fresh volumes;
+# re-assert it here for volumes that were initialized before the feature.
+echo "db-init: ensuring voucher_device_bindings table"
+mysql_app -e "CREATE TABLE IF NOT EXISTS voucher_device_bindings (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  voucher_id     BIGINT      NOT NULL,
+  branch_id      BIGINT      NOT NULL,
+  mac_address    VARCHAR(17) NOT NULL,
+  router_id      BIGINT      DEFAULT NULL,
+  ip_address     VARCHAR(45) DEFAULT NULL,
+  state          ENUM('ACTIVE','RELEASED') NOT NULL DEFAULT 'ACTIVE',
+  bound_at       DATETIME    NOT NULL,
+  released_at    DATETIME    DEFAULT NULL,
+  release_reason VARCHAR(32) DEFAULT NULL,
+  last_seen_at   DATETIME    DEFAULT NULL,
+  created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_voucher_bindings_voucher_state (voucher_id, state),
+  KEY ix_voucher_bindings_mac_state (mac_address, state),
+  KEY ix_voucher_bindings_branch_state (branch_id, state),
+  CONSTRAINT fk_voucher_bindings_voucher FOREIGN KEY (voucher_id) REFERENCES vouchers (id) ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT fk_voucher_bindings_branch FOREIGN KEY (branch_id) REFERENCES branches (id) ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;";
+echo "db-init: backfilling active voucher bindings from legacy mac_address"
+mysql_app -e "INSERT INTO voucher_device_bindings
+  (voucher_id, branch_id, mac_address, state, bound_at, last_seen_at)
+SELECT v.id, v.branch_id, UPPER(TRIM(v.mac_address)), 'ACTIVE',
+       COALESCE(v.used_at, v.created_at), COALESCE(v.updated_at, v.created_at)
+  FROM vouchers v
+ WHERE v.mac_address IS NOT NULL
+   AND TRIM(v.mac_address) <> ''
+   AND v.status IN ('USED','IN_USE')
+   AND NOT EXISTS (
+     SELECT 1 FROM voucher_device_bindings b
+      WHERE b.voucher_id = v.id
+        AND b.mac_address = UPPER(TRIM(v.mac_address))
+        AND b.state = 'ACTIVE'
+   )";
 
 # --------------------------------------------------------------- 3. roles ---
 # Never fatal: FreeRADIUS is the only consumer of the radius account.

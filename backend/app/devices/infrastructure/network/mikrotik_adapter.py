@@ -282,6 +282,10 @@ class MikroTikPort(Protocol):
         """`/ip/hotspot/active` - live hotspot sessions."""
         ...
 
+    def list_hotspot_hosts(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/host` - hotspot host table entries (MAC presence)."""
+        ...
+
     def list_simple_queues(self) -> list[dict[str, Any]]:
         """`/queue/simple` - live queues, used to verify CoA rate limits."""
         ...
@@ -549,6 +553,9 @@ class MikroTikBinaryAdapter:
 
     def list_active_sessions(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot", "active")
+
+    def list_hotspot_hosts(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "host")
 
     def list_simple_queues(self) -> list[dict[str, Any]]:
         return self._read("queue", "simple")
@@ -1024,6 +1031,9 @@ class MikroTikRestAdapter:
 
     def list_active_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot/active")
+
+    def list_hotspot_hosts(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/host")
 
     def list_simple_queues(self) -> list[dict[str, Any]]:
         return self._request("GET", "/queue/simple")

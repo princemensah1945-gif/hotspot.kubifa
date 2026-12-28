@@ -115,6 +115,10 @@ class VoucherModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: Durable timestamp of the last explicit device switch (cooldown clock).
+    last_switched_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
     trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Terminal expiry timestamp; the retention purge ages on this column.
@@ -170,6 +174,37 @@ class VoucherModel(Base):
         DateTime, nullable=True
     )
 
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class VoucherDeviceBindingModel(Base):
+    __tablename__ = "voucher_device_bindings"
+    __table_args__ = (
+        Index("ix_voucher_bindings_voucher_state", "voucher_id", "state"),
+        Index("ix_voucher_bindings_mac_state", "mac_address", "state"),
+        Index("ix_voucher_bindings_branch_state", "branch_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    voucher_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    branch_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    mac_address: Mapped[str] = mapped_column(String(17), nullable=False)
+    router_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ACTIVE", server_default=text("'ACTIVE'")
+    )
+    bound_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

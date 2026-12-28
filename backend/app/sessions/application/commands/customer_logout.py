@@ -18,6 +18,7 @@ from app.sessions.application.commands.kick_session import (
     KickSessionCommand,
     KickSessionHandler,
 )
+from app.shared.clock import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class CustomerLogoutHandler:
         coa_sender: CoaDisconnectSender | None,
         live_reader: LiveSessionStateReader | None,
         kick_handler: KickSessionHandler,
+        radius_provisioner: Any | None = None,
         verification_attempts: int = 3,
         verification_delay_seconds: float = 0.2,
         sleep: Callable[[float], None] = time.sleep,
@@ -68,6 +70,7 @@ class CustomerLogoutHandler:
         self._coa_sender = coa_sender
         self._live_reader = live_reader
         self._kick_handler = kick_handler
+        self._radius_provisioner = radius_provisioner
         self._verification_attempts = max(1, int(verification_attempts))
         self._verification_delay_seconds = max(
             0.0, float(verification_delay_seconds)
@@ -112,6 +115,7 @@ class CustomerLogoutHandler:
                         command.mac,
                         command.router_id,
                     )
+                    self._release_binding(command)
                     return CustomerLogoutOutcome(
                         kicked=True,
                         method="coa",
@@ -148,6 +152,7 @@ class CustomerLogoutHandler:
                     command.router_id,
                     exc_info=True,
                 )
+                self._release_binding(command)
                 return CustomerLogoutOutcome(
                     kicked=True,
                     method="coa_unverified",
@@ -158,6 +163,8 @@ class CustomerLogoutHandler:
             raise
 
         kicked = bool(getattr(result, "kicked", False))
+        if kicked:
+            self._release_binding(command)
         method = "api"
         if kicked and coa_attempted and not coa_acknowledged:
             method = "api_after_coa_failed"
@@ -182,6 +189,70 @@ class CustomerLogoutHandler:
             coa_acknowledged=coa_acknowledged,
             verified_offline=verified_offline,
         )
+
+    def _release_binding(self, command: CustomerLogoutCommand) -> None:
+        now = utcnow()
+        mac = str(command.mac or "").upper()
+        released = False
+        try:
+            by_mac = getattr(self._vouchers, "release_binding_by_mac", None)
+            if callable(by_mac):
+                released = bool(
+                    by_mac(
+                        command.voucher_id,
+                        mac,
+                        released_at=now,
+                        reason="LOGOUT",
+                    )
+                )
+            else:
+                releaser = getattr(self._vouchers, "release_binding", None)
+                if callable(releaser):
+                    released = bool(
+                        releaser(
+                            command.voucher_id,
+                            mac,
+                            released_at=now,
+                            reason="LOGOUT",
+                        )
+                    )
+        except Exception:  # noqa: BLE001 - logout should still succeed
+            logger.warning(
+                "customer_logout binding release failed voucher=%s mac=%s",
+                command.voucher_id,
+                mac,
+                exc_info=True,
+            )
+        if not released or self._radius_provisioner is None:
+            return
+        try:
+            voucher = self._vouchers.get(command.voucher_id)
+            if voucher is None:
+                return
+            username = getattr(voucher, "hidden_username", None) or getattr(
+                voucher, "radius_username", None
+            )
+            lister = getattr(self._vouchers, "list_active_bindings", None)
+            remaining_macs: list[str] = []
+            if callable(lister):
+                for binding in lister(command.voucher_id) or []:
+                    raw = (
+                        binding.get("mac_address")
+                        if isinstance(binding, dict)
+                        else getattr(binding, "mac_address", None)
+                    )
+                    value = str(raw or "").strip().upper()
+                    if value and value not in remaining_macs:
+                        remaining_macs.append(value)
+            sync = getattr(self._radius_provisioner, "sync_binding_macs", None)
+            if username and callable(sync):
+                sync(username=str(username), mac_addresses=remaining_macs)
+        except Exception:  # noqa: BLE001 - best effort after disconnect
+            logger.warning(
+                "customer_logout radius binding sync failed voucher=%s",
+                command.voucher_id,
+                exc_info=True,
+            )
 
     def _username(self, voucher_id: int) -> str | None:
         try:

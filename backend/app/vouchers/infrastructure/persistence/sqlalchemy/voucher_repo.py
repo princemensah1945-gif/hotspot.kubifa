@@ -21,6 +21,11 @@ from app.shared.clock import utcnow
 from app.shared.crypto import get_secret_box
 from app.vouchers.domain.entities.voucher import BillingCycle, Voucher, VoucherStatus
 from app.vouchers.domain.entities.voucher_batch import VoucherBatch
+from app.vouchers.domain.entities.voucher_device_binding import (
+    ACTIVE,
+    RELEASED,
+    VoucherDeviceBinding,
+)
 from app.vouchers.domain.exceptions import (
     TrialAlreadyClaimed,
     VoucherLocked,
@@ -36,6 +41,7 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     TrialClaimModel,
     TrialPhoneOtpModel,
     VoucherBatchModel,
+    VoucherDeviceBindingModel,
     VoucherHandoffTokenModel,
     VoucherModel,
     VoucherTransactionModel,
@@ -60,6 +66,14 @@ _HAS_OPEN_SESSION_SQL = (
 class SqlAlchemyVoucherRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def commit(self) -> None:
+        """Commit the current transaction (used while holding switch lock)."""
+        self._session.commit()
+
+    def rollback(self) -> None:
+        """Rollback the current transaction after a failed switch."""
+        self._session.rollback()
 
     # ----------------------------------------------------------- mutations --
     def add_batch(
@@ -155,6 +169,23 @@ class SqlAlchemyVoucherRepository:
         ).scalar_one()
         return max(0, int(value or 0))
 
+    def active_session_nas_ips(self, username: str) -> list[str]:
+        """Current open-session NAS IPs for a RADIUS username (fallback NAS lookup)."""
+        rows = self._session.execute(
+            text(
+                """
+                SELECT DISTINCT nasipaddress
+                  FROM radacct
+                 WHERE username = :username
+                   AND acctstoptime IS NULL
+                   AND nasipaddress IS NOT NULL
+                   AND nasipaddress <> ''
+                """
+            ),
+            {"username": username},
+        ).scalars().all()
+        return [str(value) for value in rows if value]
+
     def mark_used(
         self,
         voucher_id: int,
@@ -212,6 +243,324 @@ class SqlAlchemyVoucherRepository:
         if result.rowcount != 1:
             raise VoucherNotFound()
         return self._fresh(voucher_id)
+
+    def set_last_switched_at(self, voucher_id: int, *, at: datetime) -> Voucher:
+        result = self._session.execute(
+            update(VoucherModel)
+            .where(VoucherModel.id == voucher_id)
+            .values(last_switched_at=at, updated_at=at)
+        )
+        if result.rowcount != 1:
+            raise VoucherNotFound()
+        return self._fresh(voucher_id)
+
+    # ------------------------------------------- multi-device bindings -----
+    def list_active_bindings(self, voucher_id: int) -> list[VoucherDeviceBinding]:
+        rows = self._session.execute(
+            select(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+            .order_by(
+                VoucherDeviceBindingModel.bound_at.asc(),
+                VoucherDeviceBindingModel.id.asc(),
+            )
+        ).scalars().all()
+        return [_binding_to_entity(row) for row in rows]
+
+    def count_active_bindings(self, voucher_id: int) -> int:
+        value = self._session.execute(
+            select(func.count())
+            .select_from(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+        ).scalar_one()
+        return int(value or 0)
+
+    def get_active_binding(
+        self, voucher_id: int, mac_address: str
+    ) -> VoucherDeviceBinding | None:
+        normalized = str(mac_address).upper()
+        row = self._session.execute(
+            select(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.mac_address == normalized,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+            .order_by(VoucherDeviceBindingModel.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        return _binding_to_entity(row) if row is not None else None
+
+    def upsert_active_binding(
+        self,
+        voucher_id: int,
+        branch_id: int,
+        mac_address: str,
+        at: datetime | None = None,
+        bound_at: datetime | None = None,
+        router_id: int | None = None,
+        ip_address: str | None = None,
+        seen_at: datetime | None = None,
+        last_seen_at: datetime | None = None,
+    ) -> VoucherDeviceBinding:
+        at = at or utcnow()
+        seen_at = seen_at or last_seen_at
+        normalized = str(mac_address).upper()
+        row = self._session.execute(
+            select(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.mac_address == normalized,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+            .order_by(VoucherDeviceBindingModel.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            row = VoucherDeviceBindingModel(
+                voucher_id=voucher_id,
+                branch_id=branch_id,
+                mac_address=normalized,
+                state=ACTIVE,
+                router_id=router_id,
+                ip_address=ip_address,
+                bound_at=bound_at or at,
+                last_seen_at=seen_at or at,
+                created_at=at,
+                updated_at=at,
+            )
+            self._session.add(row)
+        else:
+            row.branch_id = branch_id
+            if router_id is not None:
+                row.router_id = router_id
+            if ip_address is not None:
+                row.ip_address = ip_address
+            if seen_at is not None:
+                row.last_seen_at = seen_at
+            row.updated_at = at
+        self._session.flush()
+        return _binding_to_entity(row)
+
+    def touch_bindings(
+        self, voucher_id: int, min_seen_at: datetime
+    ) -> None:
+        """Touch active bindings to keep lifecycle timestamps fresh."""
+        self._session.execute(
+            update(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+            .values(updated_at=min_seen_at)
+        )
+
+    def release_binding(
+        self,
+        voucher_id: int,
+        mac_address: str | None = None,
+        reason_or_time: Any = None,
+        *,
+        released_at: datetime | None = None,
+        reason: str | None = None,
+        now: datetime | None = None,
+        binding_id: int | None = None,
+    ) -> bool:
+        """Release one active binding.
+
+        Supports `release_binding(voucher_id, mac, released_at=..., reason=...)`,
+        `release_binding(binding_id, reason=..., now=...)`, and the positional
+        `release_binding(binding_id, reason, now)` form.
+        """
+        if mac_address is not None and ":" not in str(mac_address):
+            if reason is None:
+                reason = str(mac_address)
+            mac_address = None
+            binding_id = int(voucher_id)
+            if isinstance(reason_or_time, datetime):
+                now = now or reason_or_time
+        elif reason_or_time is not None:
+            if isinstance(reason_or_time, datetime):
+                now = now or reason_or_time
+            elif reason is None:
+                reason = str(reason_or_time)
+        released_at = released_at or now or utcnow()
+        reason_value = str(reason or "RELEASED")[:32]
+        if binding_id is None and mac_address is None:
+            binding_id = int(voucher_id)
+        if binding_id is not None:
+            result = self._session.execute(
+                update(VoucherDeviceBindingModel)
+                .where(
+                    VoucherDeviceBindingModel.id == int(binding_id),
+                    VoucherDeviceBindingModel.state == ACTIVE,
+                )
+                .values(
+                    state=RELEASED,
+                    released_at=released_at,
+                    release_reason=reason_value,
+                    updated_at=released_at,
+                )
+            )
+        else:
+            normalized = str(mac_address).upper()
+            result = self._session.execute(
+                update(VoucherDeviceBindingModel)
+                .where(
+                    VoucherDeviceBindingModel.voucher_id == voucher_id,
+                    VoucherDeviceBindingModel.mac_address == normalized,
+                    VoucherDeviceBindingModel.state == ACTIVE,
+                )
+                .values(
+                    state=RELEASED,
+                    released_at=released_at,
+                    release_reason=reason_value,
+                    updated_at=released_at,
+                )
+            )
+        self._session.flush()
+        return bool(result.rowcount)
+
+    def release_binding_by_mac(
+        self,
+        voucher_id: int,
+        mac_address: str,
+        *,
+        released_at: datetime,
+        reason: str,
+    ) -> bool:
+        return self.release_binding(
+            voucher_id,
+            mac_address,
+            released_at=released_at,
+            reason=reason,
+        )
+
+    def release_all_bindings(
+        self,
+        voucher_id: int,
+        *,
+        released_at: datetime,
+        reason: str,
+    ) -> int:
+        result = self._session.execute(
+            update(VoucherDeviceBindingModel)
+            .where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.state == ACTIVE,
+            )
+            .values(
+                state=RELEASED,
+                released_at=released_at,
+                release_reason=str(reason)[:32],
+                updated_at=released_at,
+            )
+        )
+        self._session.flush()
+        return int(result.rowcount or 0)
+
+    def reconcile_bindings(
+        self,
+        voucher_id: int,
+        live_sessions: Sequence[Any] | None = None,
+        *,
+        branch_id: int | None = None,
+        at: datetime | None = None,
+    ) -> list[VoucherDeviceBinding]:
+        """Make ACTIVE bindings match router-authoritative live MACs.
+
+        A router that reports no live sessions reconciles every active binding
+        away (release reason STALE). Live MACs are upserted as ACTIVE.
+        """
+        at = at or utcnow()
+        if branch_id is None:
+            voucher = self.get(voucher_id)
+            branch_id = int(voucher.branch_id) if voucher is not None else 0
+        live_by_mac: dict[str, dict[str, Any]] = {}
+        for item in live_sessions or ():
+            if isinstance(item, str):
+                raw_mac = item
+                ip_address = None
+                router_id = None
+                last_seen_at = None
+            elif isinstance(item, dict):
+                raw_mac = item.get("mac_address") or item.get("mac")
+                ip_address = item.get("ip_address") or item.get("address")
+                router_id = item.get("router_id")
+                last_seen_at = item.get("last_seen_at")
+            else:
+                raw_mac = getattr(item, "mac_address", None) or getattr(
+                    item, "mac", None
+                )
+                ip_address = getattr(item, "ip_address", None) or getattr(
+                    item, "address", None
+                )
+                router_id = getattr(item, "router_id", None)
+                last_seen_at = getattr(item, "last_seen_at", None)
+            if not raw_mac:
+                continue
+            mac = str(raw_mac).upper()
+            live_by_mac[mac] = {
+                "ip_address": ip_address,
+                "router_id": router_id,
+                "last_seen_at": last_seen_at,
+            }
+
+        existing = self.list_active_bindings(voucher_id)
+        existing_macs = {binding.mac_address.upper(): binding for binding in existing}
+        for mac in existing_macs:
+            if mac not in live_by_mac:
+                self.release_binding_by_mac(
+                    voucher_id,
+                    mac,
+                    released_at=at,
+                    reason="STALE",
+                )
+
+        for mac, details in live_by_mac.items():
+            obs = details.get("last_seen_at") or at
+            self.upsert_active_binding(
+                voucher_id=voucher_id,
+                branch_id=branch_id,
+                mac_address=mac,
+                at=at,
+                bound_at=(existing_macs[mac].bound_at if mac in existing_macs else at),
+                router_id=details.get("router_id"),
+                ip_address=details.get("ip_address"),
+                seen_at=obs,
+            )
+        return self.list_active_bindings(voucher_id)
+
+    # ---------------------------------------------- switch advisory lock ---
+    @staticmethod
+    def _switch_lock_name(voucher_id: int) -> str:
+        return f"switch:{int(voucher_id)}"[:64]
+
+    def acquire_switch_lock(
+        self, voucher_id: int, *, timeout_seconds: int = 5
+    ) -> bool:
+        acquired = self._session.execute(
+            text("SELECT GET_LOCK(:name, :timeout)"),
+            {
+                "name": self._switch_lock_name(voucher_id),
+                "timeout": max(0, int(timeout_seconds)),
+            },
+        ).scalar_one()
+        return int(acquired or 0) == 1
+
+    def release_switch_lock(self, voucher_id: int) -> None:
+        try:
+            self._session.execute(
+                text("SELECT RELEASE_LOCK(:name)"),
+                {"name": self._switch_lock_name(voucher_id)},
+            )
+        except Exception:  # noqa: BLE001 - connection close frees it anyway
+            logger.warning("Could not release switch lock for voucher %s", voucher_id)
 
     def void(self, voucher_id: int, *, voided_at: datetime) -> Voucher:
         result = self._session.execute(
@@ -589,6 +938,11 @@ class SqlAlchemyVoucherRepository:
                 )
             )
             handoff_tokens_deleted += int(tokens.rowcount or 0)
+            self._session.execute(
+                delete(VoucherDeviceBindingModel).where(
+                    VoucherDeviceBindingModel.voucher_id.in_(ids)
+                )
+            )
             result = self._session.execute(
                 delete(VoucherModel).where(
                     VoucherModel.id.in_(ids),
@@ -1112,7 +1466,26 @@ def _to_entity(model: VoucherModel) -> Voucher:
         used_at=model.used_at,
         voided_at=model.voided_at,
         expires_at=model.expires_at,
+        last_switched_at=getattr(model, "last_switched_at", None),
         expired_at=model.expired_at,
+        created_at=model.created_at,
+        updated_at=model.updated_at,
+    )
+
+
+def _binding_to_entity(model: VoucherDeviceBindingModel) -> VoucherDeviceBinding:
+    return VoucherDeviceBinding(
+        id=model.id,
+        voucher_id=model.voucher_id,
+        branch_id=model.branch_id,
+        mac_address=model.mac_address,
+        state=model.state,
+        router_id=model.router_id,
+        ip_address=model.ip_address,
+        bound_at=model.bound_at,
+        released_at=model.released_at,
+        release_reason=model.release_reason,
+        last_seen_at=model.last_seen_at,
         created_at=model.created_at,
         updated_at=model.updated_at,
     )

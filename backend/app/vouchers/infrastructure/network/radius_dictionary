@@ -1,4 +1,5 @@
 ATTRIBUTE User-Name 1 string
+ATTRIBUTE Calling-Station-Id 31 string
 ATTRIBUTE Message-Authenticator 80 octets
 VENDOR Mikrotik 14988
 ATTRIBUTE Mikrotik-Rate-Limit 8 string Mikrotik

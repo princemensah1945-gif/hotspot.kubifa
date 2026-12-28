@@ -19,8 +19,14 @@ from app.vouchers.domain.entities.voucher_transaction import (
     REASON_LOCKED,
     REASON_MAC_MISMATCH,
     REASON_NOT_FOUND,
+    REASON_DEVICE_NOT_VERIFIED,
     REASON_PROVISIONING_FAILED,
+    REASON_ROUTER_UNREACHABLE,
+    REASON_SWITCH_CONFLICT,
+    REASON_SWITCH_COOLDOWN,
+    REASON_SWITCH_REQUIRED,
     REASON_TRIAL_CLAIMED,
+    REASON_TRIAL_NOT_SWITCHABLE,
     REASON_VOID,
     VoucherTransaction,
 )
@@ -29,11 +35,17 @@ from app.vouchers.domain.exceptions import (
     ProvisioningFailed,
     TrialAlreadyClaimed,
     VoucherCodeInvalid,
+    VoucherDeviceNotVerified,
     VoucherExpired,
     VoucherInUse,
     VoucherLocked,
     VoucherMacMismatch,
     VoucherNotFound,
+    VoucherRouterUnavailable,
+    VoucherSwitchConflict,
+    VoucherSwitchCooldown,
+    VoucherSwitchRequired,
+    VoucherTrialNotSwitchable,
     VoucherVoided,
 )
 from app.vouchers.domain.repositories.voucher_transaction_repository import (
@@ -47,6 +59,18 @@ def failure_reason(error: Exception) -> str:
     """Map a domain error onto the short reason stored in the audit row."""
     if isinstance(error, VoucherExpired):
         return REASON_EXPIRED
+    if isinstance(error, VoucherSwitchRequired):
+        return REASON_SWITCH_REQUIRED
+    if isinstance(error, VoucherSwitchCooldown):
+        return REASON_SWITCH_COOLDOWN
+    if isinstance(error, VoucherDeviceNotVerified):
+        return REASON_DEVICE_NOT_VERIFIED
+    if isinstance(error, VoucherRouterUnavailable):
+        return REASON_ROUTER_UNREACHABLE
+    if isinstance(error, VoucherSwitchConflict):
+        return REASON_SWITCH_CONFLICT
+    if isinstance(error, VoucherTrialNotSwitchable):
+        return REASON_TRIAL_NOT_SWITCHABLE
     if isinstance(error, VoucherInUse):
         return REASON_IN_USE
     if isinstance(error, VoucherMacMismatch):

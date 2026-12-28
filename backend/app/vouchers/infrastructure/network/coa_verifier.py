@@ -152,14 +152,19 @@ def _matches_session(
     username: str,
     mac_address: str | None,
 ) -> bool:
+    row_mac = None
+    for key in ("mac-address", "mac_address", "caller-id", "calling-station-id"):
+        if row.get(key):
+            row_mac = _norm_mac(row.get(key))
+            break
+    if mac_address:
+        wanted = _norm_mac(mac_address)
+        if row_mac:
+            return row_mac == wanted
+        # Older rows without a MAC attribute can still be matched by username.
     for key in ("user", "username", "name"):
         if str(row.get(key) or "").strip() == username:
             return True
-    if mac_address:
-        wanted = _norm_mac(mac_address)
-        for key in ("mac-address", "mac_address", "caller-id", "calling-station-id"):
-            if _norm_mac(row.get(key)) == wanted:
-                return True
     return False
 
 

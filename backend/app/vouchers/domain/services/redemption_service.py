@@ -13,9 +13,9 @@ Concurrency contract:
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.shared.clock import utcnow
@@ -28,10 +28,11 @@ from app.vouchers.domain.exceptions import (
     TrialPhoneNotVerified,
     TrialPhoneRequired,
     VoucherExpired,
-    VoucherInUse,
     VoucherLocked,
     VoucherMacMismatch,
     VoucherNotFound,
+    VoucherRouterUnavailable,
+    VoucherSwitchRequired,
     VoucherVoided,
 )
 from app.vouchers.domain.ports.coa_sender import CoaSenderPort
@@ -94,6 +95,15 @@ class CoaVerifier(Protocol):
     ) -> bool: ...
 
 
+class LiveSessionReader(Protocol):
+    def read(
+        self,
+        branch_id: int,
+        username: str | None = None,
+        mac_address: str | None = None,
+    ) -> Any: ...
+
+
 class RedemptionService:
     def __init__(
         self,
@@ -105,7 +115,10 @@ class RedemptionService:
         branches: BranchRepository | None = None,
         trial_verifier: TrialDeviceVerifier | None = None,
         router_binding: RouterBinding | None = None,
+        live_sessions: LiveSessionReader | None = None,
+        live_reader: LiveSessionReader | None = None,
         lock_ttl_seconds: int = 120,
+        switch_cooldown_seconds: int = 300,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._repository = repository
@@ -115,7 +128,9 @@ class RedemptionService:
         self._branches = branches
         self._trial_verifier = trial_verifier
         self._router_binding = router_binding
+        self._live_sessions = live_sessions or live_reader
         self._lock_ttl_seconds = max(1, lock_ttl_seconds)
+        self._switch_cooldown_seconds = max(0, int(switch_cooldown_seconds))
         self._clock = clock
 
     # --------------------------------------------------------------- entry --
@@ -231,6 +246,16 @@ class RedemptionService:
             if voucher.plan_type is PlanType.FREE_TRIAL
             else None,
         )
+        self._upsert_binding(
+            voucher_id=voucher_id,
+            branch_id=voucher.branch_id,
+            mac=mac,
+            at=activated_at,
+            bound_at=activated_at,
+        )
+        self._sync_radius_binding_macs(
+            voucher, [mac.value]
+        )
         return activated
 
     def _stale_before(self, now: datetime) -> datetime:
@@ -240,9 +265,10 @@ class RedemptionService:
     def _resolve_existing(self, code: VoucherCode, mac: MacAddress) -> Voucher:
         """Decide what a non-claimable code means for this device.
 
-        UNUSED/LOCKED  -> MAC mismatch is a hard 400.
+        UNUSED/LOCKED   -> MAC mismatch is a hard 400.
         USED + same MAC -> already authorized; let the session continue.
-        USED + new MAC  -> kick the stale session via CoA, then rebind.
+        USED + new MAC  -> bind below capacity, otherwise ask for an explicit
+                           switch (normal redeem never auto-kicks a device).
         """
         existing = self._repository.get_by_code(code.value)
         if existing is None:
@@ -265,14 +291,12 @@ class RedemptionService:
         raise VoucherLocked()
 
     def _reuse_or_rebind(self, voucher: Voucher, mac: MacAddress) -> Voucher:
-        """A USED code entered again: allow it until its own `expires_at`.
+        """Allow a USED code again until its original hard expiry.
 
-        Re-entering the code is not a new purchase - the paid window belongs to
-        the FIRST activation (6 days bought once must not restart or shrink).
-        Until that window closes the device must get back online even if its
-        RADIUS row was cleaned up, so the same MAC is re-provisioned with the
-        ORIGINAL expiry. After it closes the only honest answer is
-        `VoucherExpired`.
+        Router state is authoritative when a live reader is available:
+        stale bindings are released, active MACs are reconciled, and capacity
+        is evaluated against the live plan limit. At capacity an explicit
+        switch is required - this path never kicks an existing device.
         """
         now = self._clock()
         expires_at = self._expires_at(voucher, now)
@@ -288,14 +312,31 @@ class RedemptionService:
         if remaining <= 0:
             raise VoucherExpired(voucher.expires_at)
 
-        if voucher.active_mac is not None and voucher.active_mac.value == mac.value:
+        bindings_before = self._list_bindings(voucher.id)
+        active_macs = self._resolve_active_macs(voucher, now)
+        if self._live_sessions is not None:
+            before_macs = set(_binding_macs(bindings_before))
+            after_macs = set(active_macs)
+            if before_macs - after_macs:
+                # Router proved stale devices absent: remove their RADIUS
+                # Calling-Station-Id checks as part of reconciliation.
+                self._sync_radius_binding_macs(voucher, active_macs)
+        if mac.value in active_macs:
             # Same device reconnecting: refresh the RADIUS rows, keep the window.
+            self._upsert_binding(
+                voucher_id=voucher.id,
+                branch_id=voucher.branch_id,
+                mac=mac,
+                at=now,
+                seen_at=now,
+            )
             self._reprovision(
                 voucher,
                 mac,
                 expires_at,
                 session_timeout_seconds=remaining,
             )
+            self._sync_radius_binding_macs(voucher, [mac.value, *active_macs])
             self._bind_router(
                 branch_id=voucher.branch_id,
                 mac_address=mac.value,
@@ -306,36 +347,21 @@ class RedemptionService:
             )
             return voucher
 
-        device_ip = self._device_ip(voucher.branch_id)
-        kicked = bool(
-            self._coa_sender
-            and device_ip
-            and self._coa_sender.disconnect(
-                username=voucher.hidden_username, device_ip=device_ip
+        max_devices = max(1, int(voucher.max_devices or 1))
+        if len(active_macs) >= max_devices:
+            raise VoucherSwitchRequired(
+                max_devices=max_devices,
+                active_devices=len(active_macs),
+                cooldown_seconds=self._remaining_cooldown(voucher, now),
             )
-        )
-        if not kicked:
-            # The old session still owns the voucher (sharing attempt) or the
-            # NAS is unreachable, so we must not hand out a second session.
-            raise VoucherInUse()
-        if self._coa_verifier is not None and not self._coa_verifier.verify_disconnect(
-            branch_id=voucher.branch_id,
-            username=voucher.hidden_username,
-            device_ip=device_ip,
-            mac_address=voucher.active_mac.value,
-        ):
-            logger.warning(
-                "CoA Disconnect not reflected in live router state for %s; "
-                "leaving voucher bound to %s",
-                voucher.code.masked,
-                voucher.active_mac.value,
-            )
-            raise VoucherInUse()
 
-        self._unbind_router(
+        # Below capacity: add this verified device without disturbing others.
+        self._upsert_binding(
+            voucher_id=voucher.id,
             branch_id=voucher.branch_id,
-            mac_address=voucher.active_mac.value,
-            voucher_code=voucher.code.value,
+            mac=mac,
+            at=now,
+            seen_at=now,
         )
         self._reprovision(
             voucher,
@@ -343,6 +369,8 @@ class RedemptionService:
             expires_at,
             session_timeout_seconds=remaining,
         )
+        all_macs = [mac.value, *active_macs]
+        self._sync_radius_binding_macs(voucher, all_macs)
         self._bind_router(
             branch_id=voucher.branch_id,
             mac_address=mac.value,
@@ -351,9 +379,117 @@ class RedemptionService:
             rate_limit=voucher.rate_limit,
             username=voucher.hidden_username,
         )
-        return self._repository.rebind_active_mac(
-            voucher.id, active_mac=mac.value, at=now
+        if voucher.active_mac is None:
+            rebind = getattr(self._repository, "rebind_active_mac", None)
+            if callable(rebind):
+                return rebind(voucher.id, active_mac=mac.value, at=now)
+        return voucher
+
+    def _resolve_active_macs(self, voucher: Voucher, now: datetime) -> list[str]:
+        """Reconciled router MACs, falling back to DB bindings/legacy alias."""
+        if voucher.id is None:
+            return []
+        if self._live_sessions is not None:
+            try:
+                snapshot = self._live_sessions.read(
+                    branch_id=voucher.branch_id,
+                    username=voucher.hidden_username,
+                    mac_address=voucher.active_mac.value
+                    if voucher.active_mac is not None
+                    else None,
+                )
+            except TypeError:
+                try:
+                    snapshot = self._live_sessions.read(
+                        voucher.branch_id, voucher.hidden_username
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    raise VoucherRouterUnavailable() from exc
+            except Exception as exc:  # noqa: BLE001
+                raise VoucherRouterUnavailable() from exc
+            reachable, raw_sessions = _snapshot_sessions(
+                snapshot,
+                fallback_mac=voucher.active_mac.value
+                if voucher.active_mac is not None
+                else None,
+            )
+            if not reachable:
+                raise VoucherRouterUnavailable()
+            reconcile = getattr(self._repository, "reconcile_bindings", None)
+            if callable(reconcile):
+                bindings = reconcile(
+                    voucher.id,
+                    branch_id=voucher.branch_id,
+                    live_sessions=raw_sessions,
+                    at=now,
+                )
+                return _binding_macs(bindings)
+            return _live_macs(raw_sessions)
+
+        bindings = self._list_bindings(voucher.id)
+        if bindings:
+            return _binding_macs(bindings)
+        return [voucher.active_mac.value] if voucher.active_mac else []
+
+    def _list_bindings(self, voucher_id: int) -> list[Any]:
+        list_bindings = getattr(self._repository, "list_active_bindings", None)
+        if not callable(list_bindings):
+            return []
+        try:
+            return list(list_bindings(voucher_id) or [])
+        except Exception:  # noqa: BLE001 - legacy/fake repositories
+            logger.debug("No binding list available for voucher %s", voucher_id)
+            return []
+
+    def _upsert_binding(
+        self,
+        *,
+        voucher_id: int,
+        branch_id: int,
+        mac: MacAddress,
+        at: datetime,
+        bound_at: datetime | None = None,
+        seen_at: datetime | None = None,
+    ) -> None:
+        upsert = getattr(self._repository, "upsert_active_binding", None)
+        if not callable(upsert):
+            return
+        upsert(
+            voucher_id=voucher_id,
+            branch_id=branch_id,
+            mac_address=mac.value,
+            at=at,
+            bound_at=bound_at,
+            seen_at=seen_at,
         )
+
+    def _sync_radius_binding_macs(
+        self, voucher: Voucher, mac_addresses: Sequence[str]
+    ) -> None:
+        sync = getattr(self._provisioner, "sync_binding_macs", None)
+        if not callable(sync):
+            return
+        unique: list[str] = []
+        for value in mac_addresses:
+            normalised = str(value or "").strip().upper()
+            if normalised and normalised not in unique:
+                unique.append(normalised)
+        try:
+            sync(username=voucher.hidden_username, mac_addresses=unique)
+        except Exception:  # noqa: BLE001 - provisioning callers map failures
+            logger.warning(
+                "Could not sync Calling-Station-Id rows for %s",
+                voucher.code.masked,
+                exc_info=True,
+            )
+
+    def _remaining_cooldown(self, voucher: Voucher, now: datetime) -> int:
+        last = getattr(voucher, "last_switched_at", None)
+        if last is None or self._switch_cooldown_seconds <= 0:
+            return 0
+        elapsed = (now - last).total_seconds()
+        remaining = int(self._switch_cooldown_seconds - elapsed + 0.999)
+        return max(0, min(self._switch_cooldown_seconds, remaining))
 
     @staticmethod
     def _expires_at(voucher: Voucher, now: datetime) -> datetime:
@@ -451,3 +587,53 @@ class RedemptionService:
             logger.warning(
                 "RouterOS unbind failed for voucher %s", voucher_code, exc_info=True
             )
+
+
+def _snapshot_sessions(
+    snapshot: Any, *, fallback_mac: str | None = None
+) -> tuple[bool, list[Any]]:
+    if isinstance(snapshot, dict):
+        reachable = bool(
+            snapshot.get("reachable")
+            if "reachable" in snapshot
+            else snapshot.get("active", False)
+        )
+        sessions = snapshot.get("sessions")
+        if sessions is None:
+            sessions = snapshot.get("active_sessions")
+        if sessions is None and snapshot.get("active") and fallback_mac:
+            sessions = [{"mac_address": fallback_mac}]
+        return reachable, list(sessions or [])
+    reachable = bool(getattr(snapshot, "reachable", False))
+    sessions = getattr(snapshot, "sessions", None)
+    if sessions is None:
+        sessions = getattr(snapshot, "active_sessions", None)
+    if sessions is None and getattr(snapshot, "active", False) and fallback_mac:
+        sessions = [{"mac_address": fallback_mac}]
+    return reachable, list(sessions or [])
+
+
+def _item_mac(item: Any) -> str | None:
+    if isinstance(item, dict):
+        raw = item.get("mac_address") or item.get("mac")
+    else:
+        raw = getattr(item, "mac_address", None) or getattr(item, "mac", None)
+    if not raw:
+        return None
+    try:
+        return MacAddress.coerce(raw).value
+    except Exception:  # noqa: BLE001
+        return str(raw).strip().replace("-", ":").upper()
+
+
+def _binding_macs(bindings: Sequence[Any] | None) -> list[str]:
+    ordered: list[str] = []
+    for binding in bindings or ():
+        mac = _item_mac(binding)
+        if mac and mac not in ordered:
+            ordered.append(mac)
+    return ordered
+
+
+def _live_macs(sessions: Sequence[Any] | None) -> list[str]:
+    return _binding_macs(sessions)

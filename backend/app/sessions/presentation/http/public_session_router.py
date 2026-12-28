@@ -52,6 +52,7 @@ from app.shared.customer_auth import (
     voucher_session_ttl_seconds,
 )
 from app.shared.clock import utcnow
+from app.shared.persistence.dependencies import get_db
 from app.shared.rate_limiter import (
     RateLimiter,
     RateLimitExceeded,
@@ -66,6 +67,9 @@ from app.vouchers.domain.exceptions import VoucherCodeInvalid
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
+from app.vouchers.infrastructure.network.radius_provisioner import (
+    SqlRadiusProvisioner,
+)
 from app.vouchers.presentation.http.voucher_router import get_voucher_repository
 
 router = APIRouter(prefix="/public", tags=["public-session"])
@@ -99,12 +103,14 @@ def get_customer_logout_handler(
     coa_sender: PyradCoaSender = Depends(get_coa_sender),
     live_reader: RouterLiveSessionProvider = Depends(get_live_session_provider),
     kick_handler: KickSessionHandler = Depends(get_kick_handler),
+    session=Depends(get_db),
 ) -> CustomerLogoutHandler:
     return CustomerLogoutHandler(
         vouchers=vouchers,
         coa_sender=coa_sender,
         live_reader=live_reader,
         kick_handler=kick_handler,
+        radius_provisioner=SqlRadiusProvisioner(session),
     )
 
 
@@ -360,6 +366,30 @@ def _get_voucher_by_id(vouchers, voucher_id: int):  # noqa: ANN201
     return getter(voucher_id) if getter is not None else None
 
 
+def _voucher_bound_macs(vouchers, voucher: object) -> list[str]:
+    macs: list[str] = []
+    voucher_id = getattr(voucher, "id", None)
+    lister = getattr(vouchers, "list_active_bindings", None)
+    if callable(lister) and voucher_id is not None:
+        try:
+            bindings = lister(int(voucher_id)) or []
+        except Exception:  # noqa: BLE001 - legacy/fake repositories
+            bindings = []
+        for binding in bindings:
+            raw = (
+                binding.get("mac_address")
+                if isinstance(binding, dict)
+                else getattr(binding, "mac_address", None)
+            )
+            value = str(raw or "").strip().upper()
+            if value and value not in macs:
+                macs.append(value)
+    legacy = str(getattr(voucher, "active_mac", "") or "").strip().upper()
+    if not macs and legacy:
+        macs.append(legacy)
+    return macs
+
+
 def _default_router_id(devices, branch_id: int) -> int | None:
     try:
         items, _ = devices.list(
@@ -475,15 +505,19 @@ def _exchange_token_to_session(
         raise HTTPException(status_code=401, detail="Session token is invalid.")
     active_mac = str(getattr(voucher, "active_mac", "") or "")
     token_mac = str(payload.get("mac") or "")
-    if token_mac and active_mac and token_mac.upper() != active_mac.upper():
+    allowed_macs = _voucher_bound_macs(vouchers, voucher)
+    if token_mac and allowed_macs and token_mac.upper() not in allowed_macs:
         logger.warning(
             "public_session_exchange_rejected reason=MAC_MISMATCH "
             "voucher_id=%s",
             voucher_id,
         )
         raise HTTPException(status_code=401, detail="Session token is invalid.")
+    chosen_mac = token_mac or active_mac or (allowed_macs[0] if allowed_macs else "")
+    if allowed_macs and chosen_mac.upper() not in allowed_macs:
+        chosen_mac = active_mac if active_mac.upper() in allowed_macs else allowed_macs[-1]
     try:
-        mac = MacAddress(active_mac or token_mac)
+        mac = MacAddress(chosen_mac)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "public_session_exchange_rejected reason=MAC_INVALID "
@@ -676,8 +710,14 @@ def lookup_session(
             detail="Voucher code was not found or is not active.",
         )
     active_mac = str(getattr(voucher, "active_mac", "") or "")
+    bound_macs = _voucher_bound_macs(vouchers, voucher)
+    lookup_mac = (
+        active_mac
+        if active_mac and active_mac.upper() in bound_macs
+        else (bound_macs[-1] if bound_macs else active_mac)
+    )
     try:
-        mac = MacAddress(active_mac)
+        mac = MacAddress(lookup_mac)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "public_session_lookup_rejected reason=MAC_MISSING voucher_id=%s",

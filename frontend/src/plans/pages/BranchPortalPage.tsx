@@ -8,6 +8,7 @@ import { NoPlansNotice } from '@/plans/component/NoPlansNotice'
 import { PlanCard } from '@/plans/component/PlanCard'
 import { PlanPurchaseModal } from '@/plans/component/PlanPurchaseModal'
 import { VoucherCard } from '@/plans/component/VoucherCard'
+import { VoucherSwitchCard } from '@/plans/component/VoucherSwitchCard'
 import { usePortalContext } from '@/plans/hook/usePortalContext'
 import { usePublicPlans } from '@/plans/hook/usePublicPlans'
 import {
@@ -26,7 +27,11 @@ import {
   parseAllowedRouterLoginUrl,
   submitToRouter,
 } from '@/vouchers/service/routerLogin'
-import { publicVoucherService } from '@/vouchers/service/publicVoucherService'
+import {
+  publicVoucherService,
+  switchErrorMessage,
+  type SwitchRequiredInfo,
+} from '@/vouchers/service/publicVoucherService'
 
 /**
  * Older return URLs carried the signed token in the query string, which
@@ -127,6 +132,9 @@ export function BranchPortalPage() {
   )
   const [isConnecting, setIsConnecting] = useState(false)
   const [connectError, setConnectError] = useState<string | null>(null)
+  const [switchInfo, setSwitchInfo] = useState<SwitchRequiredInfo | null>(null)
+  const [switchError, setSwitchError] = useState<string | null>(null)
+  const [isSwitching, setIsSwitching] = useState(false)
 
   // `null` = no branch in the URL; the hook then stays idle.
   const { plans, isLoading, error } = usePublicPlans(
@@ -229,6 +237,33 @@ export function BranchPortalPage() {
    * Exchanges the handoff token for router credentials and posts the hotspot
    * login form so the device gets internet immediately.
    */
+  function handleSwitchRequired(info: SwitchRequiredInfo) {
+    setSwitchInfo(info)
+    setSwitchError(null)
+    setIsSwitching(false)
+  }
+
+  async function handleSwitchDevice(voucherCode: string) {
+    if (!portalToken || isSwitching) return
+    setSwitchError(null)
+    setIsSwitching(true)
+    try {
+      const result = await publicVoucherService.switchDevice({
+        voucher_code: voucherCode,
+        portal_token: portalToken,
+      })
+      if (!result.handoff_token) {
+        throw new Error('Missing handoff token')
+      }
+      await connectVoucherToRouter(voucherCode, result.handoff_token)
+      setSwitchInfo(null)
+      setIsSwitching(false)
+    } catch (cause) {
+      setSwitchError(switchErrorMessage(cause))
+      setIsSwitching(false)
+    }
+  }
+
   async function handleConnectClaimed() {
     if (!claimedVoucherCode || isConnecting) return
     if (!claimedHandoffToken) {
@@ -376,7 +411,19 @@ export function BranchPortalPage() {
 
       {/* Voucher takes the full first row; the bundles follow below it. */}
       <div className="mt-6 grid gap-5">
-        <VoucherCard portalToken={portalToken} />
+        <VoucherCard
+          portalToken={portalToken}
+          onSwitchRequired={handleSwitchRequired}
+        />
+        {portalToken ? (
+          <VoucherSwitchCard
+            portalToken={portalToken}
+            info={switchInfo}
+            isSwitching={isSwitching}
+            error={switchError}
+            onSwitch={handleSwitchDevice}
+          />
+        ) : null}
 
         {contextError || error ? (
           <p role="alert" className={styles.form.notice}>

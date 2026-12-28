@@ -84,6 +84,8 @@ from app.shared.rate_limiter import (
     public_purchase_phone_key,
     public_redeem_ip_key,
     public_redeem_mac_key,
+    public_switch_ip_key,
+    public_switch_voucher_key,
     resolve_client_ip,
 )
 from app.shared.redis import get_redis
@@ -93,6 +95,10 @@ from app.vouchers.application.commands.generate_sale_voucher import (
 from app.vouchers.application.commands.redeem_voucher import (
     RedeemVoucherCommand,
     RedeemVoucherHandler,
+)
+from app.vouchers.application.commands.switch_voucher_session import (
+    SwitchVoucherSessionCommand,
+    SwitchVoucherSessionHandler,
 )
 from app.vouchers.application.handlers.payment_succeeded import (
     build_payment_succeeded_publisher,
@@ -109,6 +115,7 @@ from app.vouchers.domain.entities.voucher_transaction import (
     RESULT_ALREADY_ACTIVE,
     RESULT_FAILED,
     RESULT_SUCCESS,
+    RESULT_SWITCHED,
 )
 from app.vouchers.domain.exceptions import (
     NoVoucherAvailable,
@@ -138,6 +145,9 @@ from app.vouchers.infrastructure.network.router_login_url import (
     resolve_router_login_url,
 )
 from app.vouchers.infrastructure.network.routeros_binding import RouteroSTrialBinding
+from app.vouchers.infrastructure.network.voucher_live_sessions import (
+    VoucherLiveSessionReader,
+)
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
 from app.vouchers.infrastructure.network.radius_provisioner import (
     SqlRadiusProvisioner,
@@ -193,6 +203,13 @@ def get_coa_verifier(
     return RouterCoaVerifier(devices=devices, adapter_factory=adapters)
 
 
+def get_voucher_live_sessions(
+    devices=Depends(get_device_repository),
+    adapters=Depends(get_adapter_factory),
+) -> VoucherLiveSessionReader:
+    return VoucherLiveSessionReader(devices=devices, adapter_factory=adapters)
+
+
 def get_redemption_service(
     repository: VoucherRepository = Depends(get_voucher_repository),
     provisioner: SqlRadiusProvisioner = Depends(get_radius_provisioner),
@@ -201,6 +218,7 @@ def get_redemption_service(
     trial_verifier: RouterMacVerifier = Depends(get_trial_verifier),
     router_binding: RouteroSTrialBinding = Depends(get_router_binding),
     coa_verifier: RouterCoaVerifier = Depends(get_coa_verifier),
+    live_sessions: VoucherLiveSessionReader = Depends(get_voucher_live_sessions),
 ) -> RedemptionService:
     settings = get_settings()
     return RedemptionService(
@@ -211,7 +229,37 @@ def get_redemption_service(
         branches=branches,
         trial_verifier=trial_verifier,
         router_binding=router_binding,
+        live_sessions=live_sessions,
         lock_ttl_seconds=settings.voucher_lock_ttl_seconds,
+        switch_cooldown_seconds=settings.voucher_switch_cooldown_seconds,
+    )
+
+
+def get_switch_voucher_handler(
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+    provisioner: SqlRadiusProvisioner = Depends(get_radius_provisioner),
+    router_binding: RouteroSTrialBinding = Depends(get_router_binding),
+    mac_verifier: RouterMacVerifier = Depends(get_trial_verifier),
+    live_sessions: VoucherLiveSessionReader = Depends(get_voucher_live_sessions),
+    coa_sender: PyradCoaSender = Depends(get_coa_sender),
+    coa_verifier: RouterCoaVerifier = Depends(get_coa_verifier),
+    devices=Depends(get_device_repository),
+    adapters=Depends(get_adapter_factory),
+    branches: BranchRepository = Depends(get_branch_repository),
+) -> SwitchVoucherSessionHandler:
+    settings = get_settings()
+    return SwitchVoucherSessionHandler(
+        vouchers=vouchers,
+        provisioner=provisioner,
+        router_binding=router_binding,
+        mac_verifier=mac_verifier,
+        live_sessions=live_sessions,
+        coa_sender=coa_sender,
+        coa_verifier=coa_verifier,
+        devices=devices,
+        adapter_factory=adapters,
+        branches=branches,
+        cooldown_seconds=settings.voucher_switch_cooldown_seconds,
     )
 
 
@@ -503,6 +551,21 @@ class RedeemResponse(BaseModel):
     message: str = "Voucher activated. You are now online."
 
 
+class SwitchVoucherRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    voucher_code: str = Field(min_length=1, max_length=64)
+    portal_token: str = Field(min_length=16, max_length=512)
+
+
+class SwitchVoucherResponse(BaseModel):
+    status: str = "switched"
+    expires_at: datetime | None = None
+    handoff_token: str | None = None
+    switched_devices: list[str] = Field(default_factory=list)
+    cooldown_seconds: int = 0
+
+
 class TrialOtpRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -565,6 +628,30 @@ def _context_branch_id(context: dict) -> int:
     if branch_id <= 0:
         raise VoucherError("Portal context branch is invalid.")
     return branch_id
+
+
+def _voucher_active_macs(vouchers: VoucherRepository, voucher: object) -> set[str]:
+    macs: set[str] = set()
+    voucher_id = getattr(voucher, "id", None)
+    lister = getattr(vouchers, "list_active_bindings", None)
+    if callable(lister) and voucher_id is not None:
+        try:
+            bindings = lister(int(voucher_id)) or []
+        except Exception:  # noqa: BLE001 - fall back to legacy alias
+            bindings = []
+        for binding in bindings:
+            raw = (
+                binding.get("mac_address")
+                if isinstance(binding, dict)
+                else getattr(binding, "mac_address", None)
+            )
+            if raw:
+                macs.add(str(raw).strip().upper())
+    if not macs:
+        legacy = getattr(voucher, "active_mac", None)
+        if legacy is not None:
+            macs.add(str(legacy).strip().upper())
+    return macs
 
 
 def _enforce_trial_cap(
@@ -1225,6 +1312,118 @@ def redeem(
     )
 
 
+@router.post(
+    "/voucher/switch",
+    response_model=SwitchVoucherResponse,
+    summary="Explicitly switch an active voucher to this verified device",
+)
+def switch_voucher_session(
+    payload: SwitchVoucherRequest,
+    request: Request,
+    response: Response,
+    session=Depends(get_db),
+    devices=Depends(get_device_repository),
+    plans: PlanRepository = Depends(get_plan_repository),
+    vouchers: VoucherRepository = Depends(get_voucher_repository),
+    handler: SwitchVoucherSessionHandler = Depends(get_switch_voucher_handler),
+    activity: VoucherTransactionRepository = Depends(
+        get_voucher_transaction_repository
+    ),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+) -> SwitchVoucherResponse:
+    context = _require_portal_context(request, payload.portal_token)
+    mac = _context_mac(context)
+    context_branch_id = _context_branch_id(context)
+    try:
+        canonical = VoucherCode(payload.voucher_code).value
+    except VoucherCodeInvalid:
+        canonical = payload.voucher_code
+
+    settings = get_settings()
+    _consume_or_raise(
+        limiter,
+        [
+            public_switch_ip_key(_client_ip(request)),
+            public_switch_voucher_key(canonical),
+        ],
+        limit=settings.public_redeem_rate_limit_attempts,
+        cooldown_seconds=settings.voucher_switch_cooldown_seconds,
+        fail_closed=True,
+    )
+
+    prior = vouchers.get_by_code(canonical) if canonical else None
+    plan = plans.get(prior.plan_id) if prior is not None else None
+
+    try:
+        result = handler.handle(
+            SwitchVoucherSessionCommand(
+                voucher_code=payload.voucher_code,
+                branch_id=context_branch_id,
+                mac_address=mac.value,
+            )
+        )
+    except VoucherError as error:
+        # Discard any partial DB mutation from a failed switch before writing
+        # the audit row, so binding/RADIUS state rolls back cleanly.
+        rollback = getattr(session, "rollback", None)
+        if callable(rollback):
+            rollback()
+        reason = failure_reason(error)
+        recorded = record_attempt(
+            activity,
+            code=canonical,
+            channel=CHANNEL_MANUAL,
+            result=RESULT_FAILED,
+            mac_address=mac.value,
+            voucher_id=prior.id if prior is not None else None,
+            branch_id=(
+                prior.branch_id if prior is not None else context_branch_id
+            ),
+            plan_id=prior.plan_id if prior is not None else None,
+            plan=plan,
+            failure_reason=reason,
+        )
+        if recorded is not None:
+            activity.commit()
+        logger.info(
+            "public switch rejected: code=%s reason=%s",
+            _masked_code(canonical),
+            reason,
+        )
+        raise
+
+    voucher = result.voucher
+    if voucher.id is None:
+        raise VoucherNotFound()
+    record_attempt(
+        activity,
+        code=voucher.code,
+        channel=CHANNEL_MANUAL,
+        result=RESULT_SWITCHED,
+        mac_address=mac.value,
+        voucher_id=voucher.id,
+        branch_id=voucher.branch_id,
+        plan_id=voucher.plan_id,
+        plan=plan,
+    )
+    handoff_token = _issue_portal_session(
+        response=response,
+        vouchers=vouchers,
+        voucher_id=voucher.id,
+        mac=mac,
+        branch_id=voucher.branch_id,
+        router_id=_resolve_router_id(devices, voucher.branch_id),
+        request=request,
+    )
+    return SwitchVoucherResponse(
+        status="switched",
+        expires_at=voucher.expires_at,
+        handoff_token=handoff_token,
+        switched_devices=result.switched_devices,
+        cooldown_seconds=result.cooldown_seconds,
+    )
+
+
 def _require_trial_plan(plans: PlanRepository, plan_id: int) -> object:
     plan = plans.get(plan_id)
     if plan is None:
@@ -1363,8 +1562,8 @@ def handoff(
         )
         raise _public_invalid_voucher()
     session_mac = str(session.get("mac") or "")
-    active_mac = str(voucher.active_mac) if voucher.active_mac is not None else ""
-    if not session_mac or session_mac.upper() != active_mac.upper():
+    allowed_macs = _voucher_active_macs(vouchers, voucher)
+    if not session_mac or session_mac.upper() not in allowed_macs:
         logger.info(
             "public handoff rejected: code=%s reason=%s",
             _masked_code(canonical),
@@ -1381,7 +1580,7 @@ def handoff(
     # subnet; the device's management/tunnel IP is not reachable from the VLAN.
     login_url = resolve_router_login_url(
         branch=branch,
-        mac_address=active_mac or session_mac,
+        mac_address=session_mac,
         devices=devices,
         adapter_factory=adapter_factory,
     )
@@ -1399,7 +1598,7 @@ def handoff(
             response,
             issue_customer_token(
                 voucher_id=int(voucher.id or session.get("voucher_id") or 0),
-                mac=active_mac or session_mac,
+                mac=session_mac,
                 branch_id=int(voucher.branch_id),
                 router_id=session.get("router_id"),
                 client_ip=_client_ip(request),
@@ -1410,7 +1609,7 @@ def handoff(
     status_token = issue_status_handoff_token(
         voucher_id=int(voucher.id or session.get("voucher_id") or 0),
         voucher_code=voucher.code.value,
-        mac=active_mac or session_mac,
+        mac=session_mac,
         branch_id=int(voucher.branch_id),
         router_id=session.get("router_id"),
         expires_at=voucher_session_expiry(voucher),

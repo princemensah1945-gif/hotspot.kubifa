@@ -119,6 +119,8 @@ class Voucher:
     used_at: datetime | None = None
     voided_at: datetime | None = None
     expires_at: datetime | None = None
+    #: Durable timestamp of the last successful explicit device switch.
+    last_switched_at: datetime | None = None
     #: Set once, when the voucher becomes terminally EXPIRED (retention clock).
     expired_at: datetime | None = None
     created_at: datetime | None = None

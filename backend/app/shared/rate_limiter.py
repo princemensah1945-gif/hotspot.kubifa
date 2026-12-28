@@ -72,6 +72,20 @@ def public_redeem_mac_key(mac: str) -> str:
     return f"rl:public:redeem:mac:{mac.upper()}"
 
 
+def public_switch_ip_key(ip: str) -> str:
+    """Rate-limit key for public voucher device switching from one IP."""
+    return f"rl:public:switch:ip:{ip}"
+
+
+def public_switch_mac_key(mac: str) -> str:
+    return f"rl:public:switch:mac:{mac.upper()}"
+
+
+def public_switch_voucher_key(code: str) -> str:
+    normalised = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    return f"rl:public:switch:voucher:{normalised or 'empty'}"
+
+
 def public_session_identity_key(identity: str) -> str:
     return f"rl:public:session:identity:{identity}"
 

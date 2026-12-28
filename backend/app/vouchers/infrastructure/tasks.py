@@ -63,6 +63,7 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadUserGroupModel,
     TrialClaimModel,
     TrialPhoneOtpModel,
+    VoucherDeviceBindingModel,
     VoucherHandoffTokenModel,
     VoucherModel,
 )
@@ -442,6 +443,9 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                     failed += 1
                     continue
 
+                macs = _active_binding_macs(
+                    session, model.id, fallback=model.mac_address
+                )
                 _delete_radius_identity(session, username)
                 _mark_expired(model, now)
                 session.execute(
@@ -449,12 +453,13 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                     .where(TrialClaimModel.voucher_id == model.id)
                     .values(deactivated_at=now)
                 )
-                if model.mac_address:
+                for mac in macs:
                     binding.unbind(
                         branch_id=model.branch_id,
-                        mac_address=model.mac_address,
+                        mac_address=mac,
                         voucher_code=model.code,
                     )
+                _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
 
         return {
@@ -469,6 +474,65 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
             redis.delete(_TRIAL_LOCK_KEY)
         except Exception:  # noqa: BLE001
             logger.warning("Could not release the trial-expiry lock", exc_info=True)
+
+
+def _active_binding_macs(
+    session: Session,
+    voucher_id: int | None,
+    *,
+    fallback: str | None = None,
+) -> list[str]:
+    macs: list[str] = []
+    if voucher_id is not None:
+        rows = session.execute(
+            select(VoucherDeviceBindingModel.mac_address).where(
+                VoucherDeviceBindingModel.voucher_id == voucher_id,
+                VoucherDeviceBindingModel.state == "ACTIVE",
+            )
+        ).scalars().all()
+        for raw in rows:
+            value = str(raw or "").strip().upper()
+            if value and value not in macs:
+                macs.append(value)
+    legacy = str(fallback or "").strip().upper()
+    if legacy and legacy not in macs:
+        macs.append(legacy)
+    return macs
+
+
+def _delete_calling_station_ids(
+    session: Session, username: str, macs: list[str]
+) -> None:
+    wanted = sorted({str(mac).strip().upper() for mac in macs if mac})
+    if not wanted:
+        return
+    session.execute(
+        delete(RadCheckModel).where(
+            RadCheckModel.username == username,
+            RadCheckModel.attribute == "Calling-Station-Id",
+            func.upper(RadCheckModel.value).in_(wanted),
+        )
+    )
+
+
+def _release_voucher_bindings(
+    session: Session, voucher_id: int | None, now: datetime, reason: str
+) -> None:
+    if voucher_id is None:
+        return
+    session.execute(
+        update(VoucherDeviceBindingModel)
+        .where(
+            VoucherDeviceBindingModel.voucher_id == voucher_id,
+            VoucherDeviceBindingModel.state == "ACTIVE",
+        )
+        .values(
+            state="RELEASED",
+            released_at=now,
+            release_reason=str(reason)[:32],
+            updated_at=now,
+        )
+    )
 
 
 def _active_nas_ip(session: Session, username: str) -> str | None:
@@ -628,14 +692,18 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                 ):
                     failed += 1
                     continue
+                macs = _active_binding_macs(
+                    session, model.id, fallback=model.mac_address
+                )
                 _delete_radius_identity(session, username)
                 _mark_expired(model, now)
-                if model.mac_address:
+                for mac in macs:
                     binding.unbind(
                         branch_id=model.branch_id,
-                        mac_address=model.mac_address,
+                        mac_address=mac,
                         voucher_code=model.code,
                     )
+                _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
 
         return {"checked": len(vouchers), "expired": expired, "failed": failed}
@@ -716,14 +784,14 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 logger.exception("Entitlement sweep could not read routers")
                 overview = None
 
-            live_by_code = {}
+            live_by_code: dict[str, list[Any]] = {}
             if overview is not None:
                 for live in overview.sessions:
                     if (
                         live.voucher_code
                         and live.state in (SESSION_ACTIVE, SESSION_IDLE)
                     ):
-                        live_by_code[live.voucher_code] = live
+                        live_by_code.setdefault(live.voucher_code, []).append(live)
 
             vouchers = (
                 session.execute(
@@ -747,26 +815,49 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 if model.id is None:
                     continue
                 username = model.radius_username or model.hidden_username
-                live = live_by_code.get(model.code)
+                lives = live_by_code.get(model.code, [])
+
+                if overview is not None and not lives and model.status != VoucherStatus.EXPIRED:
+                    # Router reports no live session for any bound device: the
+                    # DB permissions are stale and must not block future binds.
+                    stale_macs = _active_binding_macs(session, model.id)
+                    _release_voucher_bindings(session, model.id, now, "STALE")
+                    _delete_calling_station_ids(session, username, stale_macs)
+                    for stale_mac in stale_macs:
+                        binding.unbind(
+                            branch_id=model.branch_id,
+                            mac_address=stale_mac,
+                            voucher_code=model.code,
+                        )
 
                 if model.status == VoucherStatus.EXPIRED:
                     # EXPIRED is terminal: an on-router session that escaped
                     # the expiry sweep is kicked and stripped immediately.
-                    if live is not None:
-                        if _disconnect_live_session(
-                            service=service,
-                            sender=sender,
-                            session=session,
-                            live=live,
-                            username=username,
-                        ):
+                    if lives:
+                        all_kicked = True
+                        for live in lives:
+                            if not _disconnect_live_session(
+                                service=service,
+                                sender=sender,
+                                session=session,
+                                live=live,
+                                username=username,
+                            ):
+                                all_kicked = False
+                        if all_kicked:
+                            macs = _active_binding_macs(
+                                session, model.id, fallback=model.mac_address
+                            )
                             _delete_radius_identity(session, username)
-                            if model.mac_address:
+                            for mac in macs:
                                 binding.unbind(
                                     branch_id=model.branch_id,
-                                    mac_address=model.mac_address,
+                                    mac_address=mac,
                                     voucher_code=model.code,
                                 )
+                            _release_voucher_bindings(
+                                session, model.id, now, "EXPIRED"
+                            )
                         else:
                             failed += 1
                     handled.add(model.id)
@@ -775,15 +866,20 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 if model.plan_type == "FREE_TRIAL":
                     # Trial after-trial policy (CHARGE / CUT_OFF / RUN_DOWN)
                     # is owned by `vouchers.expire_trials`.
-                    if live is not None:
+                    if lives:
                         if model.status != VoucherStatus.IN_USE:
                             model.status = VoucherStatus.IN_USE
                             in_use += 1
-                        if live.remaining_seconds is not None:
+                        remaining_values = [
+                            live.remaining_seconds
+                            for live in lives
+                            if live.remaining_seconds is not None
+                        ]
+                        if remaining_values:
                             _sync_radius_window(
                                 session=session,
                                 username=username,
-                                remaining_seconds=live.remaining_seconds,
+                                remaining_seconds=min(remaining_values),
                                 expires_at=model.expires_at,
                             )
                     elif model.status == VoucherStatus.IN_USE:
@@ -792,21 +888,36 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                     handled.add(model.id)
                     continue
 
-                if live is not None:
-                    remaining = live.remaining_seconds
-                    live_bytes = max(0, live.total_bytes_in) + max(
-                        0, live.total_bytes_out
+                if lives:
+                    remaining_values = [
+                        live.remaining_seconds
+                        for live in lives
+                        if live.remaining_seconds is not None
+                    ]
+                    remaining = (
+                        min(remaining_values) if remaining_values else None
+                    )
+                    live_bytes = max(
+                        (
+                            max(0, live.total_bytes_in)
+                            + max(0, live.total_bytes_out)
+                        )
+                        for live in lives
                     )
                     if (remaining is not None and remaining <= 0) or _data_exhausted(
                         model, live_bytes
                     ):
-                        if _disconnect_live_session(
-                            service=service,
-                            sender=sender,
-                            session=session,
-                            live=live,
-                            username=username,
-                        ):
+                        all_kicked = True
+                        for live in lives:
+                            if not _disconnect_live_session(
+                                service=service,
+                                sender=sender,
+                                session=session,
+                                live=live,
+                                username=username,
+                            ):
+                                all_kicked = False
+                        if all_kicked:
                             _expire_voucher(
                                 session=session,
                                 binding=binding,
@@ -883,10 +994,20 @@ def _disconnect_live_session(
 ) -> bool:
     """Force-disconnect one live session; True when the router confirmed it."""
     device_ip = _active_nas_ip(session, username) or live.host_ip
-    coa_ok = bool(
-        device_ip
-        and sender.disconnect(username=username, device_ip=str(device_ip))
-    )
+    try:
+        coa_ok = bool(
+            device_ip
+            and sender.disconnect(
+                username=username,
+                device_ip=str(device_ip),
+                mac_address=str(getattr(live, "mac", "") or "") or None,
+            )
+        )
+    except TypeError:
+        coa_ok = bool(
+            device_ip
+            and sender.disconnect(username=username, device_ip=str(device_ip))
+        )
     kicked = False
     if live.can_kick:
         try:
@@ -925,12 +1046,16 @@ def _expire_voucher(
             .where(TrialClaimModel.voucher_id == model.id)
             .values(deactivated_at=now)
         )
-    if model.mac_address:
+    macs = _active_binding_macs(
+        session, model.id, fallback=model.mac_address
+    )
+    for mac in macs:
         binding.unbind(
             branch_id=model.branch_id,
-            mac_address=model.mac_address,
+            mac_address=mac,
             voucher_code=model.code,
         )
+    _release_voucher_bindings(session, model.id, now, "EXPIRED")
 
 
 def _sync_radius_window(

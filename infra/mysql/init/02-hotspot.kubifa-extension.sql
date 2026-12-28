@@ -309,6 +309,7 @@ CREATE TABLE IF NOT EXISTS vouchers (
   used_at             DATETIME    DEFAULT NULL,
   voided_at           DATETIME    DEFAULT NULL,
   expires_at          DATETIME    DEFAULT NULL,
+  last_switched_at    DATETIME    DEFAULT NULL,
   billing_cycle       VARCHAR(8)  NOT NULL,
   duration            INT         NOT NULL,
   upload_speed_mbps   DECIMAL(10,2) NOT NULL,
@@ -356,6 +357,39 @@ CREATE TABLE IF NOT EXISTS vouchers (
     ON UPDATE CASCADE ON DELETE SET NULL,
   CONSTRAINT fk_vouchers_plan_id_plans
     FOREIGN KEY (plan_id) REFERENCES plans (id)
+    ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
+-- voucher_device_bindings - router-authoritative multi-device voucher bindings.
+-- `vouchers.mac_address` remains the legacy primary-device alias; this table
+-- is the authority for every device currently bound to a voucher.
+-- One device bind/unbind must never remove another active device's rules.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS voucher_device_bindings (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  voucher_id     BIGINT      NOT NULL,
+  branch_id      BIGINT      NOT NULL,
+  mac_address    VARCHAR(17) NOT NULL,
+  router_id      BIGINT      DEFAULT NULL,
+  ip_address     VARCHAR(45) DEFAULT NULL,
+  state          ENUM('ACTIVE','RELEASED') NOT NULL DEFAULT 'ACTIVE',
+  bound_at       DATETIME    NOT NULL,
+  released_at    DATETIME    DEFAULT NULL,
+  release_reason VARCHAR(32) DEFAULT NULL,
+  last_seen_at   DATETIME    DEFAULT NULL,
+  created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP
+                             ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_voucher_bindings_voucher_state (voucher_id, state),
+  KEY ix_voucher_bindings_mac_state (mac_address, state),
+  KEY ix_voucher_bindings_branch_state (branch_id, state),
+  CONSTRAINT fk_voucher_bindings_voucher
+    FOREIGN KEY (voucher_id) REFERENCES vouchers (id)
+    ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT fk_voucher_bindings_branch
+    FOREIGN KEY (branch_id) REFERENCES branches (id)
     ON UPDATE CASCADE ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -474,8 +508,8 @@ SELECT TABLE_NAME       AS hotspot_table,
  WHERE TABLE_SCHEMA = DATABASE()
    AND TABLE_NAME IN ('admin_users','transactions','branches','devices','radius_configs',
                       'hotspot_templates','vpn_peers','plans','voucher_batches',
-                      'vouchers','alerts','voucher_transactions','trial_claims',
-                      'infrastructure_devices')
+                      'vouchers','voucher_device_bindings','alerts',
+                      'voucher_transactions','trial_claims','infrastructure_devices')
  ORDER BY TABLE_NAME;
 
 SELECT k.TABLE_NAME            AS child_table,

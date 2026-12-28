@@ -15,6 +15,7 @@ with it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import delete, select, update
@@ -204,6 +205,32 @@ class SqlRadiusProvisioner:
             op="=",
             value=hotspot_profile_name(voucher.max_devices),
         )
+        self._session.flush()
+
+    def sync_binding_macs(
+        self, *, username: str, mac_addresses: Sequence[str]
+    ) -> None:
+        """Replace Calling-Station-Id rows with the active binding set."""
+        self._session.execute(
+            delete(RadCheckModel).where(
+                RadCheckModel.username == username,
+                RadCheckModel.attribute == "Calling-Station-Id",
+            )
+        )
+        canonical: list[str] = []
+        for raw in mac_addresses or ():
+            value = str(MacAddress.coerce(raw))
+            if value not in canonical:
+                canonical.append(value)
+        for value in canonical:
+            self._session.add(
+                RadCheckModel(
+                    username=username,
+                    attribute="Calling-Station-Id",
+                    op=":=",
+                    value=value,
+                )
+            )
         self._session.flush()
 
     @staticmethod

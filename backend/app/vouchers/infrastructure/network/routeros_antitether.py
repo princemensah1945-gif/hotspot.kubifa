@@ -42,9 +42,18 @@ class RouteroSAntiTethering:
         shared = max(1, int(max_devices))
         profile = hotspot_profile_name(shared)
         parent_queue = aggregate_queue_name(branch_id)
-        ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:ttl"
-        conn_comment = f"hotspot.kubifa-tether:{voucher_code}:conn"
-        dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:dhcp"
+        # Per-MAC keys for multi-device vouchers. Single-device vouchers keep
+        # the legacy comment shape so existing rules/tests stay compatible,
+        # while multi-device vouchers must never share a comment because one
+        # device's unbind would otherwise remove another device's rule.
+        if shared <= 1:
+            ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:ttl"
+            conn_comment = f"hotspot.kubifa-tether:{voucher_code}:conn"
+            dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:dhcp"
+        else:
+            ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:ttl"
+            conn_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:conn"
+            dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:dhcp"
         # `rate_limit` / `client_ip` stay accepted for the caller's sake but
         # are no longer turned into a root-level `device-*` queue: the RADIUS
         # Mikrotik-Rate-Limit already creates a dynamic per-user queue, and it
@@ -118,12 +127,17 @@ class RouteroSAntiTethering:
     def remove(
         self, *, branch_id: int, voucher_code: str, mac_address: str
     ) -> bool:
-        del mac_address  # rules are keyed by voucher comment
+        mac = str(mac_address or "").strip().upper()
         comments = (
+            f"hotspot.kubifa-tether:{voucher_code}:{mac}:ttl",
+            f"hotspot.kubifa-tether:{voucher_code}:{mac}:conn",
+            f"hotspot.kubifa-tether:{voucher_code}:{mac}:dhcp",
             f"hotspot.kubifa-tether:{voucher_code}:ttl",
             f"hotspot.kubifa-tether:{voucher_code}:conn",
             f"hotspot.kubifa-tether:{voucher_code}:dhcp",
         )
+        # Old single-device comment shape is also removed when present; for
+        # multi-device vouchers only the per-MAC comments match exact rows.
         devices, _ = self._devices.list(
             branch_id=branch_id, status=None, search=None, offset=0, limit=50
         )

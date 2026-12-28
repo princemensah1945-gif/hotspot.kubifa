@@ -81,7 +81,7 @@ class RouteroSTrialBinding:
         remove: bool,
     ) -> bool:
         mac = str(mac_address).strip().upper()
-        comment = f"{_COMMENT_PREFIX}{voucher_code}"
+        comment = f"{_COMMENT_PREFIX}{voucher_code}:{mac}"
         changed = False
         routers, _ = self._devices.list(
             branch_id=branch_id, status=None, search=None, offset=0, limit=50

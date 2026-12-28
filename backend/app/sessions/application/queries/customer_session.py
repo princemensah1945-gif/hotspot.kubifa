@@ -84,8 +84,20 @@ class GetCustomerSessionHandler:
             return _not_found(now)
 
         voucher_mac = row.get("mac_address")
-        if mac_address and voucher_mac and str(mac_address).upper() != str(voucher_mac).upper():
+        bound_macs = [
+            _normalise_mac(value)
+            for value in (row.get("active_bindings") or [])
+            if _normalise_mac(value)
+        ]
+        allowed_macs = set(bound_macs)
+        if not allowed_macs and voucher_mac:
+            allowed_macs.add(_normalise_mac(voucher_mac))
+        requested_mac = _normalise_mac(mac_address) if mac_address else ""
+        if requested_mac and allowed_macs and requested_mac not in allowed_macs:
             return _not_found(now)
+        live_mac = requested_mac or (
+            bound_macs[0] if bound_macs else (str(voucher_mac) if voucher_mac else "")
+        )
 
         trial = str(row.get("plan_type") or "").upper() == "FREE_TRIAL"
         trial_expires = row.get("trial_expires_at")
@@ -98,8 +110,8 @@ class GetCustomerSessionHandler:
         hidden = deactivated or (trial and row.get("status") == "EXPIRED")
 
         live_state: dict[str, Any] = {"reachable": False, "active": False}
-        if self._live_reader is not None and row.get("branch_id") and voucher_mac:
-            live_state = self._live_reader.read(int(row["branch_id"]), str(voucher_mac))
+        if self._live_reader is not None and row.get("branch_id") and live_mac:
+            live_state = self._live_reader.read(int(row["branch_id"]), live_mac)
 
         live_active = bool(live_state.get("active"))
         live_reachable = bool(live_state.get("reachable"))
@@ -114,7 +126,7 @@ class GetCustomerSessionHandler:
         # exclude the live MAC so its counters are never added twice.
         open_totals = _open_accounting_totals(
             open_rows,
-            exclude_mac=str(voucher_mac) if live_active and voucher_mac else None,
+            exclude_mac=live_mac if live_active and live_mac else None,
         )
         if live_active:
             used = acct_used + live_uptime + open_totals.used_seconds

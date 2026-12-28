@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from app.vouchers.domain.entities.voucher import Voucher, VoucherStatus
 from app.vouchers.domain.entities.voucher_batch import VoucherBatch
+from app.vouchers.domain.entities.voucher_device_binding import VoucherDeviceBinding
 
 
 class VoucherRepository(Protocol):
@@ -274,6 +275,10 @@ class VoucherRepository(Protocol):
         """Total accounted session seconds for a RADIUS username."""
         ...
 
+    def active_session_nas_ips(self, username: str) -> list[str]:
+        """Current open-session NAS IPs for a RADIUS username."""
+        ...
+
     def mark_used(
         self,
         voucher_id: int,
@@ -294,6 +299,75 @@ class VoucherRepository(Protocol):
     ) -> Voucher:
         """Point a USED voucher at a new device after a successful CoA kick."""
         ...
+
+    def set_last_switched_at(self, voucher_id: int, *, at: datetime) -> Voucher: ...
+
+    def list_active_bindings(
+        self, voucher_id: int
+    ) -> list[VoucherDeviceBinding]: ...
+
+    def count_active_bindings(self, voucher_id: int) -> int: ...
+
+    def get_active_binding(
+        self, voucher_id: int, mac_address: str
+    ) -> VoucherDeviceBinding | None: ...
+
+    def upsert_active_binding(
+        self,
+        voucher_id: int,
+        branch_id: int,
+        mac_address: str,
+        at: datetime | None = None,
+        bound_at: datetime | None = None,
+        router_id: int | None = None,
+        ip_address: str | None = None,
+        seen_at: datetime | None = None,
+        last_seen_at: datetime | None = None,
+    ) -> VoucherDeviceBinding: ...
+
+    def release_binding(
+        self,
+        voucher_id: int,
+        mac_address: str | None = None,
+        reason_or_time: Any = None,
+        *,
+        released_at: datetime | None = None,
+        reason: str | None = None,
+        now: datetime | None = None,
+        binding_id: int | None = None,
+    ) -> bool: ...
+
+    def release_binding_by_mac(
+        self,
+        voucher_id: int,
+        mac_address: str,
+        *,
+        released_at: datetime,
+        reason: str,
+    ) -> bool: ...
+
+    def release_all_bindings(
+        self,
+        voucher_id: int,
+        *,
+        released_at: datetime,
+        reason: str,
+    ) -> int: ...
+
+    def reconcile_bindings(
+        self,
+        voucher_id: int,
+        live_sessions: Sequence[Any] | None = None,
+        *,
+        branch_id: int | None = None,
+        at: datetime | None = None,
+    ) -> list[VoucherDeviceBinding]: ...
+
+    def acquire_switch_lock(
+        self, voucher_id: int, *, timeout_seconds: int = 5
+    ) -> bool: ...
+
+    def release_switch_lock(self, voucher_id: int) -> None: ...
 
     def void(self, voucher_id: int, *, voided_at: datetime) -> Voucher:
         """Transition UNUSED/LOCKED -> VOID."""

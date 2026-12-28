@@ -120,6 +120,8 @@ x-app-environment: &app-environment
   TRUSTED_PROXIES: "${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}"
   # After a 429 on /public/redeem the portal locks Activate for this long.
   PUBLIC_REDEEM_COOLDOWN_SECONDS: ${PUBLIC_REDEEM_COOLDOWN_SECONDS:-300}
+  # Minimum delay between explicit voucher device switches.
+  VOUCHER_SWITCH_COOLDOWN_SECONDS: ${VOUCHER_SWITCH_COOLDOWN_SECONDS:-300}
   # --- ExpressPay (hosted checkout) ---
   EXPRESSPAY_BASE_URL: ${EXPRESSPAY_BASE_URL:-https://expresspaygh.com/api}
   EXPRESSPAY_MERCHANT_ID: ${EXPRESSPAY_MERCHANT_ID:-}

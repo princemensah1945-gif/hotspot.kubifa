@@ -11,6 +11,8 @@ import {
   publicVoucherService,
   redeemCooldownSeconds,
   redeemErrorMessage,
+  switchRequiredInfo,
+  type SwitchRequiredInfo,
 } from '@/vouchers/service/publicVoucherService'
 
 // Canonical shape is XXXX-XXXX-XXXXX (13 characters).
@@ -72,9 +74,13 @@ function formatVoucherCode(raw: string): string {
  */
 interface VoucherCardProps {
   portalToken?: string | null
+  onSwitchRequired?: (info: SwitchRequiredInfo) => void
 }
 
-export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
+export function VoucherCard({
+  portalToken = null,
+  onSwitchRequired,
+}: VoucherCardProps = {}) {
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isActivating, setIsActivating] = useState(false)
@@ -147,6 +153,13 @@ export function VoucherCard({ portalToken = null }: VoucherCardProps = {}) {
         setNow(Date.now())
         setCooldownUntil(until)
         setIsActivating(false)
+        return
+      }
+      const switchInfo = switchRequiredInfo(cause)
+      if (switchInfo) {
+        setError(null)
+        setIsActivating(false)
+        onSwitchRequired?.(switchInfo)
         return
       }
       setError(

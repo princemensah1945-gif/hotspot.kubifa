@@ -15,6 +15,21 @@ import {
 } from '@/sessions/service/publicSessionService'
 
 const POLL_INTERVAL_MS = 15_000
+const VOUCHER_HEAD_LENGTH = 8
+const VOUCHER_LENGTH = 13
+
+/** `wfr7abcd12345` -> `WFR7-ABCD-12345`. */
+function formatVoucherCode(raw: string): string {
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, VOUCHER_LENGTH)
+  const head = cleaned.slice(0, VOUCHER_HEAD_LENGTH)
+  const tail = cleaned.slice(VOUCHER_HEAD_LENGTH)
+  const groups: string[] = head.match(/.{1,4}/g) ?? []
+  if (tail) groups.push(tail)
+  return groups.join('-')
+}
 
 function statusLabel(status: CustomerSessionStatus): string {
   switch (status) {
@@ -238,7 +253,7 @@ export function StatusPage() {
                 </Link>
                 <form
                   onSubmit={handleVoucherLookup}
-                  className="mt-6 rounded-2xl border border-white/20 bg-black/30 p-4 backdrop-blur"
+                  className="mt-6 rounded-2xl border-0 bg-black/30 p-5 backdrop-blur"
                 >
                   <label
                     htmlFor="status-voucher-code"
@@ -251,12 +266,13 @@ export function StatusPage() {
                       id="status-voucher-code"
                       type="text"
                       autoComplete="off"
+                      maxLength={15}
                       value={voucherCode}
                       onChange={(event) =>
-                        setVoucherCode(event.target.value.toUpperCase())
+                        setVoucherCode(formatVoucherCode(event.target.value))
                       }
                       placeholder="XXXX-XXXX-XXXXX"
-                      className="min-w-0 flex-1 rounded-xl border border-white/30 bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-xl border-0  bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none"
                     />
                     <button
                       type="submit"
@@ -278,14 +294,14 @@ export function StatusPage() {
                 <button
                   type="button"
                   onClick={refresh}
-                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-white/25"
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-5 text-xs font-bold uppercase tracking-[0.08em] text-white backdrop-blur transition hover:bg-white/25"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   Try again
                 </button>
                 <Link
                   to={portalPath}
-                  className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
+                  className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-5 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
                 >
                   Open portal
                 </Link>

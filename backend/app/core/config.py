@@ -222,6 +222,8 @@ class Settings(BaseSettings):
     # its Activate button for this long. Returned to the browser as
     # `cooldown_seconds` on the 429 payload.
     public_redeem_cooldown_seconds: int = Field(default=300)
+    # Minimum delay between explicit device switches for the same voucher.
+    voucher_switch_cooldown_seconds: int = Field(default=300)
 
     # ------------------------------------------------------- ExpressPay -----
     expresspay_base_url: str = Field(default="https://expresspaygh.com/api")
@@ -454,6 +456,7 @@ class Settings(BaseSettings):
             or self.public_rate_limit_window_seconds <= 0
             or self.public_redeem_cooldown_seconds <= 0
             or self.public_session_accounting_fresh_seconds <= 0
+            or self.voucher_switch_cooldown_seconds <= 0
         ):
             raise ValueError("Public rate-limit values must be positive.")
         return self

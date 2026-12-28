@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import bindparam, delete, func, select, text
+from sqlalchemy import bindparam, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.sessions.domain.entities.live_session import normalise_mac
@@ -25,6 +25,7 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
     RadReplyModel,
     RadUserGroupModel,
+    VoucherDeviceBindingModel,
 )
 
 
@@ -59,6 +60,30 @@ class SqlAlchemySessionRepository(SessionRepository):
 
     # ---------------------------------------------------------------- helper --
     def _lookup(self, macs: set[str]) -> dict[str, VoucherLookup]:
+        binding_rows = self._session.execute(
+            select(
+                VoucherDeviceBindingModel.voucher_id,
+                VoucherDeviceBindingModel.mac_address,
+            )
+            .where(
+                VoucherDeviceBindingModel.state == "ACTIVE",
+                func.upper(VoucherDeviceBindingModel.mac_address).in_(macs),
+            )
+            .order_by(
+                VoucherDeviceBindingModel.bound_at.desc(),
+                VoucherDeviceBindingModel.id.desc(),
+            )
+        ).all()
+        binding_by_mac: dict[str, int] = {}
+        for row in binding_rows:
+            mac = normalise_mac(row.mac_address)
+            if mac and mac not in binding_by_mac:
+                binding_by_mac[mac] = int(row.voucher_id)
+        bound_voucher_ids = sorted(set(binding_by_mac.values()))
+
+        conditions = [func.upper(vouchers.c.mac_address).in_(macs)]
+        if bound_voucher_ids:
+            conditions.append(vouchers.c.id.in_(bound_voucher_ids))
         statement = (
             select(
                 vouchers.c.id,
@@ -80,10 +105,11 @@ class SqlAlchemySessionRepository(SessionRepository):
             .select_from(
                 vouchers.outerjoin(plans, plans.c.id == vouchers.c.plan_id)
             )
-            .where(func.upper(vouchers.c.mac_address).in_(macs))
+            .where(or_(*conditions))
             .order_by(vouchers.c.used_at.desc())
         )
         rows = self._session.execute(statement).all()
+        rows_by_id = {int(row.id): row for row in rows}
 
         usernames = {str(row.hidden_username) for row in rows}
         used_by_username: dict[str, tuple[int, int, int]] = {}
@@ -112,13 +138,9 @@ class SqlAlchemySessionRepository(SessionRepository):
                 for row in used_rows
             }
 
-        lookups: dict[str, VoucherLookup] = {}
-        for row in rows:
-            mac = normalise_mac(row.mac_address)
-            if mac is None or mac in lookups:
-                # Keep the most recently used voucher per MAC.
-                continue
-            lookups[mac] = VoucherLookup(
+        def build_lookup(row, mac: str) -> VoucherLookup:
+            used = used_by_username.get(str(row.hidden_username), (0, 0, 0))
+            return VoucherLookup(
                 voucher_id=int(row.id),
                 code=str(row.code),
                 hidden_username=str(row.hidden_username),
@@ -141,15 +163,9 @@ class SqlAlchemySessionRepository(SessionRepository):
                     if row.expiry_days is not None
                     else None
                 ),
-                used_seconds=used_by_username.get(
-                    str(row.hidden_username), (0, 0, 0)
-                )[0],
-                used_bytes_in=used_by_username.get(
-                    str(row.hidden_username), (0, 0, 0)
-                )[1],
-                used_bytes_out=used_by_username.get(
-                    str(row.hidden_username), (0, 0, 0)
-                )[2],
+                used_seconds=used[0],
+                used_bytes_in=used[1],
+                used_bytes_out=used[2],
                 data_limit_gb=(
                     int(row.data_limit_gb)
                     if row.data_limit_gb is not None
@@ -158,4 +174,29 @@ class SqlAlchemySessionRepository(SessionRepository):
                 fup_enabled=bool(row.fup_enabled),
                 fup_throttled_at=row.fup_throttled_at,
             )
+
+        lookups: dict[str, VoucherLookup] = {}
+        for mac, voucher_id in binding_by_mac.items():
+            row = rows_by_id.get(voucher_id)
+            if row is not None:
+                lookups[mac] = build_lookup(row, mac)
+
+        binding_macs_by_voucher: dict[int, set[str]] = {}
+        for mac, voucher_id in binding_by_mac.items():
+            binding_macs_by_voucher.setdefault(voucher_id, set()).add(mac)
+
+        for row in rows:
+            legacy_mac = normalise_mac(row.mac_address)
+            if legacy_mac is None or legacy_mac in lookups:
+                continue
+            voucher_id = int(row.id)
+            voucher_binding_macs = binding_macs_by_voucher.get(voucher_id)
+            if voucher_binding_macs and legacy_mac not in voucher_binding_macs:
+                # Active bindings are authoritative; do not resurrect a stale
+                # legacy alias once other bindings exist.
+                continue
+            lookups[legacy_mac] = build_lookup(row, legacy_mac)
+
+        # Preserve the most-recent-voucher-matches-MAC semantics for legacy
+        # rows when multiple vouchers share the same MAC alias.
         return lookups
