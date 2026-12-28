@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from app.vouchers.domain.exceptions import VoucherError
 from app.shared.bandwidth import mbps_token
+from app.shared.units import GIGABYTE_BYTES
+from app.vouchers.domain.exceptions import VoucherError
 from app.vouchers.domain.services.radius_limits import (
     data_cap_attributes,
     format_rate_limit,
+    total_limit_attributes,
 )
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
@@ -237,8 +239,38 @@ class Voucher:
         )
 
     @property
+    def data_limit_bytes(self) -> int | None:
+        """Absolute byte cap for the voucher (None = unlimited)."""
+        if self.data_limit_gb is None:
+            return None
+        return int(self.data_limit_gb) * GIGABYTE_BYTES
+
+    @property
     def data_cap_radius_attributes(self) -> list[tuple[str, str]]:
         return data_cap_attributes(self.data_limit_gb)
+
+    def remaining_data_cap_bytes(self, used_bytes: int) -> int | None:
+        """Remaining byte allowance after already-accounted/live usage."""
+        cap = self.data_limit_bytes
+        if cap is None:
+            return None
+        return max(0, cap - max(0, int(used_bytes)))
+
+    def data_cap_radius_attributes_for(
+        self, remaining_bytes: int | None
+    ) -> list[tuple[str, str]]:
+        """RADIUS total-limit attributes for the *remaining* allowance.
+
+        Never re-advertise the full cap on reconnect/reprovision: the router
+        must stop the device at whatever bytes are still owed to it.
+        """
+        if self.data_limit_gb is None:
+            return []
+        if remaining_bytes is None:
+            return data_cap_attributes(self.data_limit_gb)
+        # RouterOS treats 0 as "unlimited" for some limit properties, so an
+        # exhausted cap is advertised as a 1-byte allowance instead.
+        return total_limit_attributes(max(1, int(remaining_bytes)))
 
     @property
     def has_extended_limits(self) -> bool:

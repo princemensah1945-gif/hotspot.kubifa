@@ -19,6 +19,7 @@ _VOUCHER_SQL = text(
            v.billing_cycle,
            v.duration,
            v.max_devices,
+           v.data_limit_gb,
            v.used_at,
            v.expires_at,
            v.trial_expires_at,
@@ -27,9 +28,11 @@ _VOUCHER_SQL = text(
            v.mac_address,
            v.plan_type,
            b.name AS branch_name,
-           b.location AS branch_location
+           b.location AS branch_location,
+           p.name AS plan_name
       FROM vouchers v
       LEFT JOIN branches b ON b.id = v.branch_id
+      LEFT JOIN plans p ON p.id = v.plan_id
      WHERE v.id = :voucher_id
      LIMIT 1
     """

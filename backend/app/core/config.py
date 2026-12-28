@@ -175,9 +175,15 @@ class Settings(BaseSettings):
     # Router-to-voucher entitlement sweep: flips USED <-> IN_USE and expires
     # exhausted vouchers. Runs after the live session read, so keep it >= 15s.
     entitlement_sweep_interval_seconds: int = Field(default=30)
+    # Dedicated hard-data-cap watcher cadence. Reads live `/ip/hotspot/active`
+    # byte counters and tears down sessions the moment a plan cap is reached.
+    data_cap_watch_interval_seconds: float = Field(default=5.0)
     # Trigger slightly before the advertised GB threshold to absorb polling
     # lag and prevent a heavy download from overshooting the FUP cap.
     fup_safety_margin_ratio: float = Field(default=0.95)
+    # Interim accounting interval advertised to RouterOS (Acct-Interim-Interval)
+    # and enforced on the hotspot server profile (`radius-interim-update`).
+    radius_interim_interval_seconds: int = Field(default=15)
 
     # ------------------------------------------------ RADIUS / CoA ---------
     # Shared secret used both for RADIUS auth and RFC 5176 Disconnect-Request.

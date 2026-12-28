@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 from urllib.parse import quote
 
@@ -176,6 +177,33 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)([wdhms])")
+_HHMMSS_RE = re.compile(r"^(\d+):(\d{2}):(\d{2})$")
+_DURATION_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def _duration_to_seconds(value: Any) -> int | None:
+    """Parse RouterOS duration strings (`15s`, `5m`, `00:05:00`) to seconds."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    clock = _HHMMSS_RE.match(text)
+    if clock:
+        return (
+            int(clock.group(1)) * 3600
+            + int(clock.group(2)) * 60
+            + int(clock.group(3))
+        )
+    total = 0.0
+    matched = False
+    for amount, unit in _DURATION_PART_RE.findall(text):
+        total += float(amount) * _DURATION_SECONDS[unit]
+        matched = True
+    return int(total) if matched else None
+
+
 @runtime_checkable
 class MikroTikPort(Protocol):
     """Everything the health gate and the session query need from a router."""
@@ -291,9 +319,19 @@ class MikroTikPort(Protocol):
         ...
 
     def ensure_simple_queue_limit(
-        self, *, name: str, target: str, max_limit: str, comment: str
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        comment: str,
+        limit_bytes_total: int | None = None,
     ) -> bool:
-        """Create or update one fallback `/queue/simple` rate-limit entry."""
+        """Create or update one fallback `/queue/simple` rate-limit entry.
+
+        `limit_bytes_total` sets RouterOS `limit-bytes-total`: a hard byte
+        budget enforced by the router itself (traffic stops at the threshold).
+        """
         ...
 
     def ensure_aggregate_queue(
@@ -354,6 +392,16 @@ class MikroTikPort(Protocol):
 
     def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
         """`/ip/hotspot/user/profile` - hotspot login profiles."""
+        ...
+
+    def list_hotspot_profiles(self) -> list[dict[str, Any]]:
+        """`/ip/hotspot/profile` - hotspot server profiles."""
+        ...
+
+    def set_hotspot_profile_interim_update(
+        self, *, name: str, interval_seconds: int
+    ) -> bool:
+        """Lower one hotspot server profile's `radius-interim-update`."""
         ...
 
     def ensure_hotspot_user_profile(
@@ -561,7 +609,13 @@ class MikroTikBinaryAdapter:
         return self._read("queue", "simple")
 
     def ensure_simple_queue_limit(
-        self, *, name: str, target: str, max_limit: str, comment: str
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        comment: str,
+        limit_bytes_total: int | None = None,
     ) -> bool:
         rows = self.list_simple_queues()
         existing = next(
@@ -573,27 +627,24 @@ class MikroTikBinaryAdapter:
             ),
             None,
         )
+        payload = {
+            "target": target,
+            "max-limit": max_limit,
+            "comment": comment,
+        }
+        if limit_bytes_total is not None:
+            payload["limit-bytes-total"] = str(max(0, int(limit_bytes_total)))
         if existing is not None:
             queue_id = existing.get(".id") or existing.get("id")
             if queue_id:
                 self._command(
                     "/queue/simple/set",
-                    params={
-                        ".id": str(queue_id),
-                        "target": target,
-                        "max-limit": max_limit,
-                        "comment": comment,
-                    },
+                    params={".id": str(queue_id), **payload},
                 )
                 return True
         self._command(
             "/queue/simple/add",
-            params={
-                "name": name,
-                "target": target,
-                "max-limit": max_limit,
-                "comment": comment,
-            },
+            params={"name": name, **payload},
         )
         return True
 
@@ -758,6 +809,50 @@ class MikroTikBinaryAdapter:
 
     def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
         return self._read("ip", "hotspot", "user", "profile")
+
+    def list_hotspot_profiles(self) -> list[dict[str, Any]]:
+        return self._read("ip", "hotspot", "profile")
+
+    def set_hotspot_profile_interim_update(
+        self, *, name: str, interval_seconds: int
+    ) -> bool:
+        desired = max(1, int(interval_seconds))
+        rows = self.list_hotspot_profiles()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        if existing is None:
+            return False
+        current = _duration_to_seconds(existing.get("radius-interim-update"))
+        if current is not None and 0 < current <= desired:
+            return True
+        profile_id = existing.get(".id") or existing.get("id")
+        if not profile_id:
+            return False
+        self._command(
+            "/ip/hotspot/profile/set",
+            params={
+                ".id": str(profile_id),
+                "radius-interim-update": f"{desired}s",
+            },
+        )
+        updated = next(
+            (
+                row
+                for row in self.list_hotspot_profiles()
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        actual = _duration_to_seconds(
+            updated.get("radius-interim-update") if updated else None
+        )
+        return actual is not None and 0 < actual <= desired
 
     def ensure_hotspot_user_profile(
         self,
@@ -1039,7 +1134,13 @@ class MikroTikRestAdapter:
         return self._request("GET", "/queue/simple")
 
     def ensure_simple_queue_limit(
-        self, *, name: str, target: str, max_limit: str, comment: str
+        self,
+        *,
+        name: str,
+        target: str,
+        max_limit: str,
+        comment: str,
+        limit_bytes_total: int | None = None,
     ) -> bool:
         rows = self.list_simple_queues()
         existing = next(
@@ -1057,6 +1158,8 @@ class MikroTikRestAdapter:
             "max-limit": max_limit,
             "comment": comment,
         }
+        if limit_bytes_total is not None:
+            payload["limit-bytes-total"] = str(max(0, int(limit_bytes_total)))
         if existing is not None:
             queue_id = existing.get(".id") or existing.get("id")
             if queue_id:
@@ -1237,6 +1340,48 @@ class MikroTikRestAdapter:
 
     def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
         return self._request("GET", "/ip/hotspot/user/profile")
+
+    def list_hotspot_profiles(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/ip/hotspot/profile")
+
+    def set_hotspot_profile_interim_update(
+        self, *, name: str, interval_seconds: int
+    ) -> bool:
+        desired = max(1, int(interval_seconds))
+        rows = self.list_hotspot_profiles()
+        existing = next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        if existing is None:
+            return False
+        current = _duration_to_seconds(existing.get("radius-interim-update"))
+        if current is not None and 0 < current <= desired:
+            return True
+        profile_id = existing.get(".id") or existing.get("id")
+        if not profile_id:
+            return False
+        self._request(
+            "PATCH",
+            f"/ip/hotspot/profile/{quote(str(profile_id), safe='*')}",
+            json={"radius-interim-update": f"{desired}s"},
+        )
+        updated = next(
+            (
+                row
+                for row in self.list_hotspot_profiles()
+                if isinstance(row, dict) and row.get("name") == name
+            ),
+            None,
+        )
+        actual = _duration_to_seconds(
+            updated.get("radius-interim-update") if updated else None
+        )
+        return actual is not None and 0 < actual <= desired
 
     def ensure_hotspot_user_profile(
         self,

@@ -184,6 +184,10 @@ export function StatusPage() {
       ? []
       : [
           {
+            label: 'Plan',
+            value: session.plan_name ?? session.billing ?? '—',
+          },
+          {
             label: 'IP address',
             value: session.client_ip ?? macHint ?? '—',
           },
@@ -195,6 +199,14 @@ export function StatusPage() {
             label: 'Download',
             value: formatBytes(session.bytes_out),
           },
+          ...(session.data_limit_gb !== null
+            ? [
+                {
+                  label: 'Data left',
+                  value: formatBytes(session.remaining_bytes ?? 0),
+                },
+              ]
+            : []),
           {
             label: 'Connected',
             value: formatSeconds(session.used_seconds),

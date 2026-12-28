@@ -18,10 +18,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.shared.crypto import get_secret_box
+from app.vouchers.domain.entities.voucher import Voucher
+from app.vouchers.domain.services.radius_limits import hotspot_profile_name
+from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
     RadGroupCheckModel,
@@ -30,9 +34,14 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadUserGroupModel,
     VoucherModel,
 )
-from app.vouchers.domain.entities.voucher import Voucher
-from app.vouchers.domain.services.radius_limits import hotspot_profile_name
-from app.vouchers.domain.value_objects.mac_address import MacAddress
+
+#: RADIUS reply attributes that encode a per-user byte allowance. They must
+#: live on `radreply` (per voucher) only - never on a shared `radgroupreply`,
+#: where they would overwrite each voucher's remaining allowance.
+_DATA_CAP_ATTRIBUTES = (
+    "Mikrotik-Total-Limit",
+    "Mikrotik-Total-Limit-Gigawords",
+)
 
 _MONTHS = (
     "Jan",
@@ -69,9 +78,12 @@ class SqlRadiusProvisioner:
         mac: MacAddress,
         expires_at: datetime,
         session_timeout_seconds: int | None = None,
+        remaining_bytes: int | None = None,
     ) -> None:
         username, password = voucher.ensure_radius_credentials()
         canonical_mac = str(mac)
+        if voucher.data_limit_gb is not None and remaining_bytes is None:
+            remaining_bytes = self._remaining_bytes(voucher, username)
         if voucher.id is not None:
             self._session.execute(
                 update(VoucherModel)
@@ -119,6 +131,14 @@ class SqlRadiusProvisioner:
                 op="=",
                 value=hotspot_profile_name(voucher.max_devices),
             ),
+            # RouterOS should emit interim accounting far faster than the
+            # 5m default so live DB totals track the router closely.
+            RadReplyModel(
+                username=username,
+                attribute="Acct-Interim-Interval",
+                op="=",
+                value=str(max(1, int(get_settings().radius_interim_interval_seconds))),
+            ),
         ]
         if voucher.idle_timeout_seconds is not None:
             reply_rows.append(
@@ -129,15 +149,18 @@ class SqlRadiusProvisioner:
                     value=str(voucher.idle_timeout_seconds),
                 )
             )
-        for attribute, value in voucher.data_cap_radius_attributes:
-            reply_rows.append(
-                RadReplyModel(
-                    username=username,
-                    attribute=attribute,
-                    op="=",
-                    value=value,
+        if voucher.data_limit_gb is not None:
+            for attribute, value in voucher.data_cap_radius_attributes_for(
+                remaining_bytes
+            ):
+                reply_rows.append(
+                    RadReplyModel(
+                        username=username,
+                        attribute=attribute,
+                        op="=",
+                        value=value,
+                    )
                 )
-            )
 
         self._session.add_all(
             [
@@ -183,14 +206,15 @@ class SqlRadiusProvisioner:
                 op="=",
                 value=str(voucher.idle_timeout_seconds),
             )
-        for attribute, value in voucher.data_cap_radius_attributes:
-            self._upsert_group_attribute(
-                RadGroupReplyModel,
-                groupname=voucher.radius_group,
-                attribute=attribute,
-                op="=",
-                value=value,
+        # A shared group must never carry a full-cap byte limit: every voucher
+        # has a different remaining allowance. Clean up legacy group rows so
+        # only the per-voucher `radreply` rows decide the cap.
+        self._session.execute(
+            delete(RadGroupReplyModel).where(
+                RadGroupReplyModel.groupname == voucher.radius_group,
+                RadGroupReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
             )
+        )
         self._upsert_group_attribute(
             RadGroupCheckModel,
             groupname=voucher.radius_group,
@@ -232,6 +256,27 @@ class SqlRadiusProvisioner:
                 )
             )
         self._session.flush()
+
+    def _remaining_bytes(self, voucher: Voucher, username: str) -> int | None:
+        """Remaining allowance for reprovision/reconnect from accounting."""
+        cap = voucher.data_limit_bytes
+        if cap is None:
+            return None
+        used = self._session.execute(
+            text(
+                """
+                SELECT COALESCE(
+                           SUM(COALESCE(acctinputoctets, 0)
+                               + COALESCE(acctoutputoctets, 0)),
+                           0
+                       )
+                  FROM radacct
+                 WHERE username = :username
+                """
+            ),
+            {"username": username},
+        ).scalar_one()
+        return max(0, cap - max(0, int(used or 0)))
 
     @staticmethod
     def _rate_limit(voucher: Voucher) -> str:

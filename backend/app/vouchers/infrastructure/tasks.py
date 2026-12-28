@@ -48,7 +48,10 @@ from app.shared.persistence.base import session_scope
 from app.shared.redis import get_redis
 from app.shared.units import GIGABYTE_BYTES
 from app.vouchers.domain.entities.voucher import VoucherStatus
-from app.vouchers.domain.services.radius_limits import format_rate_limit
+from app.vouchers.domain.services.radius_limits import (
+    format_rate_limit,
+    total_limit_attributes,
+)
 from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
 from app.vouchers.infrastructure.network.coa_verifier import RouterCoaVerifier
 from app.vouchers.infrastructure.network.fup_live_usage import RouterFupLiveUsageReader
@@ -56,6 +59,9 @@ from app.vouchers.infrastructure.network.radius_provisioner import (
     radius_expiration,
 )
 from app.vouchers.infrastructure.network.routeros_binding import RouteroSTrialBinding
+from app.vouchers.infrastructure.network.routeros_cap_queue import (
+    RouteroSCapQueue,
+)
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
     RadGroupReplyModel,
@@ -122,8 +128,13 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
                 )
                 # Live router counters are authoritative for the active session;
                 # radacct is only the fallback when the router is unreachable.
+                # Completed sessions + current live counters (never double
+                # counted) so interim lag can not undercount the FUP trigger.
                 if live.active:
-                    used_bytes = max(used_bytes, live.total_bytes)
+                    completed = _accounted_completed_bytes(
+                        session, model.hidden_username
+                    )
+                    used_bytes = max(used_bytes, completed + live.total_bytes)
                 # Do not target a stale/previous NAS when the live router says
                 # this user has no active session.
                 if live.reachable and not live.active:
@@ -458,6 +469,7 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                         branch_id=model.branch_id,
                         mac_address=mac,
                         voucher_code=model.code,
+                        remove_data_cap=model.data_limit_gb is not None,
                     )
                 _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
@@ -702,6 +714,7 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                         branch_id=model.branch_id,
                         mac_address=mac,
                         voucher_code=model.code,
+                        remove_data_cap=model.data_limit_gb is not None,
                     )
                 _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
@@ -764,17 +777,18 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                     )
                 )
             )
+            adapter_factory = MikroTikAdapterFactory.from_settings(settings)
             devices = SqlAlchemyDeviceRepository(session)
             binding = RouteroSTrialBinding(
                 devices=devices,
-                adapter_factory=MikroTikAdapterFactory.from_settings(settings),
+                adapter_factory=adapter_factory,
             )
+            cap_queue = _build_data_cap_queue(session)
+            verifier = _build_coa_verifier(session)
             service = SessionService(
                 devices=devices,
                 vouchers=SqlAlchemySessionRepository(session),
-                adapters=MikroTikSessionAdapterFactory(
-                    MikroTikAdapterFactory.from_settings(settings)
-                ),
+                adapters=MikroTikSessionAdapterFactory(adapter_factory),
                 max_idle_seconds=settings.live_session_max_idle_seconds,
                 clock=utcnow,
             )
@@ -784,14 +798,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 logger.exception("Entitlement sweep could not read routers")
                 overview = None
 
-            live_by_code: dict[str, list[Any]] = {}
-            if overview is not None:
-                for live in overview.sessions:
-                    if (
-                        live.voucher_code
-                        and live.state in (SESSION_ACTIVE, SESSION_IDLE)
-                    ):
-                        live_by_code.setdefault(live.voucher_code, []).append(live)
+            live_by_code, live_by_username = _index_live_sessions(overview)
 
             vouchers = (
                 session.execute(
@@ -815,9 +822,15 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 if model.id is None:
                     continue
                 username = model.radius_username or model.hidden_username
-                lives = live_by_code.get(model.code, [])
+                lives = _voucher_live_sessions(
+                    model.code, username, live_by_code, live_by_username
+                )
 
-                if overview is not None and not lives and model.status != VoucherStatus.EXPIRED:
+                if (
+                    overview is not None
+                    and not lives
+                    and model.status != VoucherStatus.EXPIRED
+                ):
                     # Router reports no live session for any bound device: the
                     # DB permissions are stale and must not block future binds.
                     stale_macs = _active_binding_macs(session, model.id)
@@ -828,116 +841,144 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                             branch_id=model.branch_id,
                             mac_address=stale_mac,
                             voucher_code=model.code,
+                            remove_data_cap=model.data_limit_gb is not None,
                         )
 
                 if model.status == VoucherStatus.EXPIRED:
                     # EXPIRED is terminal: an on-router session that escaped
                     # the expiry sweep is kicked and stripped immediately.
                     if lives:
-                        all_kicked = True
+                        failed_lives: list[Any] = []
                         for live in lives:
                             if not _disconnect_live_session(
                                 service=service,
                                 sender=sender,
+                                verifier=verifier,
                                 session=session,
                                 live=live,
                                 username=username,
+                                branch_id=model.branch_id,
+                                devices=devices,
+                                adapter_factory=adapter_factory,
                             ):
-                                all_kicked = False
-                        if all_kicked:
-                            macs = _active_binding_macs(
-                                session, model.id, fallback=model.mac_address
+                                failed_lives.append(live)
+                        macs = _active_binding_macs(
+                            session, model.id, fallback=model.mac_address
+                        )
+                        _delete_radius_identity(session, username)
+                        for mac in macs:
+                            binding.unbind(
+                                branch_id=model.branch_id,
+                                mac_address=mac,
+                                voucher_code=model.code,
                             )
-                            _delete_radius_identity(session, username)
-                            for mac in macs:
-                                binding.unbind(
-                                    branch_id=model.branch_id,
-                                    mac_address=mac,
-                                    voucher_code=model.code,
-                                )
-                            _release_voucher_bindings(
-                                session, model.id, now, "EXPIRED"
+                        if model.data_limit_gb is not None:
+                            _remove_cap_queue(
+                                cap_queue=cap_queue,
+                                redis=redis,
+                                model=model,
                             )
-                        else:
+                        _release_voucher_bindings(
+                            session, model.id, now, "EXPIRED"
+                        )
+                        if failed_lives:
                             failed += 1
-                    handled.add(model.id)
-                    continue
-
-                if model.plan_type == "FREE_TRIAL":
-                    # Trial after-trial policy (CHARGE / CUT_OFF / RUN_DOWN)
-                    # is owned by `vouchers.expire_trials`.
-                    if lives:
-                        if model.status != VoucherStatus.IN_USE:
-                            model.status = VoucherStatus.IN_USE
-                            in_use += 1
-                        remaining_values = [
-                            live.remaining_seconds
-                            for live in lives
-                            if live.remaining_seconds is not None
-                        ]
-                        if remaining_values:
-                            _sync_radius_window(
-                                session=session,
-                                username=username,
-                                remaining_seconds=min(remaining_values),
-                                expires_at=model.expires_at,
-                            )
-                    elif model.status == VoucherStatus.IN_USE:
-                        model.status = VoucherStatus.USED
-                        marked_used += 1
+                            for live in failed_lives:
+                                target = getattr(live, "ip", None)
+                                if target:
+                                    _ensure_cap_queue(
+                                        cap_queue=cap_queue,
+                                        redis=redis,
+                                        model=model,
+                                        target=target,
+                                        remaining_bytes=0,
+                                        router_ip=getattr(
+                                            live, "host_ip", None
+                                        ),
+                                    )
+                                    _mark_cap_orphan(redis, model.code)
+                    elif overview is not None and _has_cap_orphan(
+                        redis, model.code
+                    ):
+                        _remove_cap_queue(
+                            cap_queue=cap_queue, redis=redis, model=model
+                        )
                     handled.add(model.id)
                     continue
 
                 if lives:
+                    used_bytes = _authoritative_live_bytes(
+                        session, username, lives
+                    )
                     remaining_values = [
                         live.remaining_seconds
                         for live in lives
-                        if live.remaining_seconds is not None
+                        if getattr(live, "remaining_seconds", None) is not None
                     ]
                     remaining = (
                         min(remaining_values) if remaining_values else None
                     )
-                    live_bytes = max(
-                        (
-                            max(0, live.total_bytes_in)
-                            + max(0, live.total_bytes_out)
-                        )
-                        for live in lives
+                    data_exhausted = _data_exhausted(model, used_bytes)
+                    # Trial after-trial policy (CHARGE / CUT_OFF / RUN_DOWN) is
+                    # owned by `vouchers.expire_trials`; time exhaustion must
+                    # not bypass that policy. Data caps are terminal for every
+                    # plan type, including FREE_TRIAL / Free 1GB plans.
+                    time_exhausted = (
+                        model.plan_type != "FREE_TRIAL"
+                        and remaining is not None
+                        and remaining <= 0
                     )
-                    if (remaining is not None and remaining <= 0) or _data_exhausted(
-                        model, live_bytes
-                    ):
-                        all_kicked = True
-                        for live in lives:
-                            if not _disconnect_live_session(
-                                service=service,
-                                sender=sender,
-                                session=session,
-                                live=live,
-                                username=username,
-                            ):
-                                all_kicked = False
-                        if all_kicked:
-                            _expire_voucher(
-                                session=session,
-                                binding=binding,
-                                model=model,
-                                now=now,
-                            )
-                            expired += 1
-                        else:
+                    if data_exhausted or time_exhausted:
+                        all_disconnected = _terminate_exhausted(
+                            session=session,
+                            model=model,
+                            lives=lives,
+                            used_bytes=used_bytes,
+                            reason=(
+                                "data cap"
+                                if data_exhausted
+                                else "time allowance"
+                            ),
+                            sender=sender,
+                            verifier=verifier,
+                            service=service,
+                            binding=binding,
+                            cap_queue=cap_queue,
+                            devices=devices,
+                            adapter_factory=adapter_factory,
+                            redis=redis,
+                            now=now,
+                        )
+                        expired += 1
+                        if not all_disconnected:
                             failed += 1
                         handled.add(model.id)
                         continue
                     if model.status != VoucherStatus.IN_USE:
                         model.status = VoucherStatus.IN_USE
                         in_use += 1
+                    remaining_bytes = _remaining_cap_bytes_for(
+                        model, used_bytes
+                    )
                     _sync_radius_window(
                         session=session,
                         username=username,
                         remaining_seconds=remaining,
                         expires_at=model.expires_at,
+                        remaining_bytes=remaining_bytes,
                     )
+                    if remaining_bytes is not None:
+                        for live in lives:
+                            target = getattr(live, "ip", None)
+                            if target:
+                                _ensure_cap_queue(
+                                    cap_queue=cap_queue,
+                                    redis=redis,
+                                    model=model,
+                                    target=target,
+                                    remaining_bytes=remaining_bytes,
+                                    router_ip=getattr(live, "host_ip", None),
+                                )
                     handled.add(model.id)
 
             for model in vouchers:
@@ -947,25 +988,39 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 used = _accounted_seconds(session, username)
                 used_bytes = _accounted_bytes(session, username)
                 remaining = _remaining_seconds_for(model, used, now)
-                if (remaining is not None and remaining <= 0) or _data_exhausted(
-                    model, used_bytes
-                ):
+                data_exhausted = _data_exhausted(model, used_bytes)
+                if model.plan_type == "FREE_TRIAL" and not data_exhausted:
+                    # Time/after-trial policy belongs to `expire_trials`.
+                    if model.status == VoucherStatus.IN_USE:
+                        model.status = VoucherStatus.USED
+                        marked_used += 1
+                    continue
+                time_exhausted = (
+                    model.plan_type != "FREE_TRIAL"
+                    and remaining is not None
+                    and remaining <= 0
+                )
+                if data_exhausted or time_exhausted:
                     _expire_voucher(
                         session=session,
                         binding=binding,
                         model=model,
                         now=now,
+                        cap_queue=cap_queue,
+                        redis=redis,
                     )
                     expired += 1
                     continue
                 if model.status == VoucherStatus.IN_USE:
                     model.status = VoucherStatus.USED
                     marked_used += 1
+                remaining_bytes = _remaining_cap_bytes_for(model, used_bytes)
                 _sync_radius_window(
                     session=session,
                     username=username,
                     remaining_seconds=remaining,
                     expires_at=model.expires_at,
+                    remaining_bytes=remaining_bytes,
                 )
 
         return {
@@ -984,6 +1039,337 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
             )
 
 
+# --------------------------------------------------- hard data-cap watcher ---
+_DATA_CAP_LOCK_KEY = "vouchers:data-cap-check:lock"
+_DATA_CAP_LOCK_TTL_SECONDS = 15
+
+
+@celery.task(name="vouchers.enforce_data_caps", bind=True, max_retries=0)
+def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
+    """Fast authoritative watcher for plan data caps.
+
+    Reads live `/ip/hotspot/active` byte counters on every branch router and
+    combines them with completed `radacct` sessions (never double counting).
+    Any capped voucher (paid or FREE_TRIAL) whose authoritative usage reaches
+    its cap is disconnected and expired immediately, and healthy capped
+    sessions get a router-native `/queue/simple limit-bytes-total` hard limit
+    for the remaining allowance so the router itself stops traffic between
+    polls.
+    """
+    redis = get_redis()
+    if not redis.set(
+        _DATA_CAP_LOCK_KEY, "1", nx=True, ex=_DATA_CAP_LOCK_TTL_SECONDS
+    ):
+        return {"skipped": "previous data-cap sweep still running"}
+
+    checked = enforced = failed = 0
+    try:
+        sender = PyradCoaSender()
+        settings = get_settings()
+        now = utcnow()
+        with session_scope() as session:
+            adapter_factory = MikroTikAdapterFactory.from_settings(settings)
+            devices = SqlAlchemyDeviceRepository(session)
+            binding = RouteroSTrialBinding(
+                devices=devices, adapter_factory=adapter_factory
+            )
+            cap_queue = _build_data_cap_queue(session)
+            verifier = _build_coa_verifier(session)
+            service = SessionService(
+                devices=devices,
+                vouchers=SqlAlchemySessionRepository(session),
+                adapters=MikroTikSessionAdapterFactory(adapter_factory),
+                max_idle_seconds=settings.live_session_max_idle_seconds,
+                clock=utcnow,
+            )
+            try:
+                overview = service.list()
+            except Exception:  # noqa: BLE001 - DB totals still enforce offline
+                logger.exception("Data-cap sweep could not read routers")
+                overview = None
+
+            live_by_code, live_by_username = _index_live_sessions(overview)
+
+            vouchers = (
+                session.execute(
+                    select(VoucherModel).where(
+                        VoucherModel.status.in_(
+                            [VoucherStatus.USED, VoucherStatus.IN_USE]
+                        ),
+                        VoucherModel.data_limit_gb.is_not(None),
+                        VoucherModel.data_limit_gb > 0,
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            checked = len(vouchers)
+            for model in vouchers:
+                if model.id is None:
+                    continue
+                username = model.radius_username or model.hidden_username
+                lives = _voucher_live_sessions(
+                    model.code, username, live_by_code, live_by_username
+                )
+                used_bytes = _authoritative_live_bytes(
+                    session, username, lives
+                )
+                cap_bytes = _cap_bytes_for(model)
+                if cap_bytes is None:
+                    continue
+                if _data_exhausted(model, used_bytes):
+                    all_disconnected = _terminate_exhausted(
+                        session=session,
+                        model=model,
+                        lives=lives,
+                        used_bytes=used_bytes,
+                        reason="data cap",
+                        sender=sender,
+                        verifier=verifier,
+                        service=service,
+                        binding=binding,
+                        cap_queue=cap_queue,
+                        devices=devices,
+                        adapter_factory=adapter_factory,
+                        redis=redis,
+                        now=now,
+                    )
+                    enforced += 1
+                    if lives and not all_disconnected:
+                        failed += 1
+                    continue
+
+                remaining = max(0, cap_bytes - int(used_bytes))
+                if lives:
+                    for live in lives:
+                        target = getattr(live, "ip", None)
+                        if not target:
+                            continue
+                        _ensure_cap_queue(
+                            cap_queue=cap_queue,
+                            redis=redis,
+                            model=model,
+                            target=target,
+                            remaining_bytes=remaining,
+                            router_ip=getattr(live, "host_ip", None),
+                        )
+                    _sync_radius_data_cap(
+                        session,
+                        username=username,
+                        remaining_bytes=remaining,
+                    )
+
+        return {
+            "checked": checked,
+            "enforced": enforced,
+            "failed": failed,
+        }
+    finally:
+        try:
+            redis.delete(_DATA_CAP_LOCK_KEY)
+        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
+            logger.warning(
+                "Could not release the data-cap lock", exc_info=True
+            )
+
+
+def _build_data_cap_queue(session: Session) -> RouteroSCapQueue:
+    """Construct the router-native byte-cap queue helper."""
+    return RouteroSCapQueue(
+        devices=SqlAlchemyDeviceRepository(session),
+        adapter_factory=MikroTikAdapterFactory.from_settings(get_settings()),
+    )
+
+
+def _index_live_sessions(
+    overview: Any,
+) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+    """Index live ACTIVE/IDLE sessions by voucher code and RADIUS username."""
+    by_code: dict[str, list[Any]] = {}
+    by_username: dict[str, list[Any]] = {}
+    if overview is None:
+        return by_code, by_username
+    for live in getattr(overview, "sessions", []) or []:
+        if getattr(live, "state", None) not in (SESSION_ACTIVE, SESSION_IDLE):
+            continue
+        code = str(getattr(live, "voucher_code", "") or "").strip()
+        if code:
+            by_code.setdefault(code, []).append(live)
+        username = str(getattr(live, "username", "") or "").strip().lower()
+        if username:
+            by_username.setdefault(username, []).append(live)
+    return by_code, by_username
+
+
+def _voucher_live_sessions(
+    code: str,
+    username: str,
+    live_by_code: dict[str, list[Any]],
+    live_by_username: dict[str, list[Any]],
+) -> list[Any]:
+    merged: list[Any] = []
+    seen: set[str] = set()
+    sources = (
+        live_by_code.get(str(code or ""), []),
+        live_by_username.get(str(username or "").strip().lower(), []),
+    )
+    for source in sources:
+        for live in source:
+            key = (
+                f"{getattr(live, 'device_id', None)}:"
+                f"{getattr(live, 'mac', '')}"
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(live)
+    return merged
+
+
+def _live_current_bytes(live: Any) -> int:
+    """Bytes of the *current* connection from router counters."""
+    if hasattr(live, "bytes_in") or hasattr(live, "bytes_out"):
+        return max(0, int(getattr(live, "bytes_in", 0) or 0)) + max(
+            0, int(getattr(live, "bytes_out", 0) or 0)
+        )
+    return max(0, int(getattr(live, "total_bytes_in", 0) or 0)) + max(
+        0, int(getattr(live, "total_bytes_out", 0) or 0)
+    )
+
+
+def _accounted_completed_bytes(session: Session, username: str) -> int:
+    """Completed (stopped) radacct sessions only - disjoint from live counters."""
+    value = session.execute(
+        text(
+            """
+            SELECT COALESCE(
+                       SUM(COALESCE(acctinputoctets, 0)
+                           + COALESCE(acctoutputoctets, 0)),
+                       0
+                   )
+              FROM radacct
+             WHERE username = :username
+               AND acctstoptime IS NOT NULL
+            """
+        ),
+        {"username": username},
+    ).scalar_one()
+    return max(0, int(value or 0))
+
+
+def _authoritative_live_bytes(
+    session: Session, username: str, lives: list[Any]
+) -> int:
+    """Same source of truth as the UI, plus a never-undercount DB floor.
+
+    completed radacct + current live router counters (disjoint sets, no double
+    counting), taking the maximum against all radacct rows so accounting lag
+    can never make enforcement undercount an active session.
+    """
+    completed = _accounted_completed_bytes(session, username)
+    live_current = sum(_live_current_bytes(live) for live in lives)
+    db_total = _accounted_bytes(session, username)
+    return max(completed + live_current, db_total)
+
+
+def _cap_bytes_for(model: VoucherModel) -> int | None:
+    if model.data_limit_gb is None or int(model.data_limit_gb) <= 0:
+        return None
+    return int(model.data_limit_gb) * GIGABYTE_BYTES
+
+
+def _remaining_cap_bytes_for(
+    model: VoucherModel, used_bytes: int
+) -> int | None:
+    cap = _cap_bytes_for(model)
+    if cap is None:
+        return None
+    return max(0, cap - max(0, int(used_bytes)))
+
+
+def _redis_set(redis: Any, key: str, value: str, *, ex: int) -> None:
+    try:
+        redis.set(key, value, ex=ex)
+    except Exception:  # noqa: BLE001, S110 - marker is best-effort
+        pass
+
+
+def _redis_delete(redis: Any, key: str) -> None:
+    try:
+        redis.delete(key)
+    except Exception:  # noqa: BLE001, S110 - marker is best-effort
+        pass
+
+
+def _mark_cap_orphan(redis: Any, code: str) -> None:
+    _redis_set(
+        redis, f"vouchers:cap-orphan:{code}", "1", ex=24 * 3600
+    )
+
+
+def _has_cap_orphan(redis: Any, code: str) -> bool:
+    getter = getattr(redis, "get", None)
+    if not callable(getter):
+        return False
+    try:
+        return bool(getter(f"vouchers:cap-orphan:{code}"))
+    except Exception:  # noqa: BLE001 - fake/unavailable cache
+        return False
+
+
+def _ensure_cap_queue(
+    *,
+    cap_queue: RouteroSCapQueue,
+    redis: Any,
+    model: VoucherModel,
+    target: str,
+    remaining_bytes: int,
+    router_ip: str | None = None,
+) -> bool:
+    """Install/refresh the router-native `limit-bytes-total` queue."""
+    try:
+        ok = cap_queue.ensure(
+            branch_id=model.branch_id,
+            voucher_code=model.code,
+            target=target,
+            remaining_bytes=remaining_bytes,
+            router_ip=router_ip,
+        )
+    except Exception:  # noqa: BLE001 - router backstop is best-effort
+        logger.warning(
+            "Data-cap queue install failed for %s", model.code, exc_info=True
+        )
+        return False
+    if ok:
+        _redis_set(
+            redis,
+            f"vouchers:cap-queue:{model.code}",
+            "1",
+            ex=2 * 24 * 3600,
+        )
+    return ok
+
+
+def _remove_cap_queue(
+    *, cap_queue: RouteroSCapQueue, redis: Any, model: VoucherModel
+) -> int:
+    removed = 0
+    try:
+        removed = int(
+            cap_queue.remove(
+                branch_id=model.branch_id, voucher_code=model.code
+            )
+            or 0
+        )
+    except Exception:  # noqa: BLE001 - cleanup must not block expiry
+        logger.warning(
+            "Data-cap queue cleanup failed for %s", model.code, exc_info=True
+        )
+    _redis_delete(redis, f"vouchers:cap-queue:{model.code}")
+    _redis_delete(redis, f"vouchers:cap-orphan:{model.code}")
+    return removed
+
+
 def _disconnect_live_session(
     *,
     service: SessionService,
@@ -991,25 +1377,104 @@ def _disconnect_live_session(
     session: Session,
     live: Any,
     username: str,
+    verifier: Any | None = None,
+    branch_id: int | None = None,
+    devices: Any | None = None,
+    adapter_factory: Any | None = None,
 ) -> bool:
-    """Force-disconnect one live session; True when the router confirmed it."""
-    device_ip = _active_nas_ip(session, username) or live.host_ip
-    try:
-        coa_ok = bool(
-            device_ip
-            and sender.disconnect(
-                username=username,
-                device_ip=str(device_ip),
-                mac_address=str(getattr(live, "mac", "") or "") or None,
+    """Force-disconnect one live session: CoA -> verify -> API remove."""
+    live_ip = str(getattr(live, "host_ip", "") or "")
+    nas_ip = str(live_ip or _active_nas_ip(session, username) or "")
+    mac = str(getattr(live, "mac", "") or "") or None
+
+    coa_ok = False
+    if nas_ip:
+        try:
+            coa_ok = bool(
+                sender.disconnect(
+                    username=username,
+                    device_ip=nas_ip,
+                    mac_address=mac,
+                )
             )
-        )
-    except TypeError:
-        coa_ok = bool(
-            device_ip
-            and sender.disconnect(username=username, device_ip=str(device_ip))
-        )
+        except TypeError:
+            try:
+                coa_ok = bool(
+                    sender.disconnect(
+                        username=username, device_ip=nas_ip
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                coa_ok = False
+        except Exception:  # noqa: BLE001 - fall through to API remove
+            logger.warning(
+                "CoA disconnect failed for %s on %s",
+                username,
+                nas_ip,
+                exc_info=True,
+            )
+            coa_ok = False
+
+    if coa_ok:
+        if verifier is None or branch_id is None:
+            return True
+        try:
+            if bool(
+                verifier.verify_disconnect(
+                    branch_id=branch_id,
+                    username=username,
+                    device_ip=nas_ip or None,
+                    mac_address=mac,
+                )
+            ):
+                return True
+        except Exception:  # noqa: BLE001 - verification failure -> API
+            logger.warning(
+                "CoA disconnect verification failed for %s",
+                username,
+                exc_info=True,
+            )
+
+    # Fallback: RouterOS API `/ip/hotspot/active/remove` by session id.
     kicked = False
-    if live.can_kick:
+    active_id = getattr(live, "active_id", None)
+    device_id = getattr(live, "device_id", None)
+    if (
+        active_id
+        and device_id is not None
+        and devices is not None
+        and adapter_factory is not None
+    ):
+        try:
+            getter = getattr(devices, "get", None)
+            device = getter(device_id) if callable(getter) else None
+            if device is not None:
+                adapter = adapter_factory(device)
+                try:
+                    adapter.open()
+                    adapter.remove_active_session(str(active_id))
+                    lister = getattr(adapter, "list_active_sessions", None)
+                    rows = list(lister() or []) if callable(lister) else []
+                    still_present = any(
+                        isinstance(row, dict)
+                        and str(row.get(".id") or row.get("id"))
+                        == str(active_id)
+                        for row in rows
+                    )
+                    kicked = not still_present
+                finally:
+                    try:
+                        adapter.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001 - try the service kick next
+            logger.warning(
+                "RouterOS active-session remove failed for %s",
+                username,
+                exc_info=True,
+            )
+
+    if not kicked and getattr(live, "can_kick", False):
         try:
             service.kick(live.mac, device_id=live.device_id)
             kicked = True
@@ -1019,14 +1484,15 @@ def _disconnect_live_session(
                 live.mac,
                 exc_info=True,
             )
-    if not (coa_ok or kicked):
-        logger.error(
-            "Could not disconnect exhausted voucher %s on %s",
-            username,
-            live.host_ip,
-        )
-        return False
-    return True
+    if kicked:
+        return True
+
+    logger.error(
+        "Could not disconnect exhausted voucher %s on %s",
+        username,
+        live_ip or nas_ip,
+    )
+    return False
 
 
 def _expire_voucher(
@@ -1035,6 +1501,8 @@ def _expire_voucher(
     binding: RouteroSTrialBinding,
     model: VoucherModel,
     now,
+    cap_queue: RouteroSCapQueue | None = None,
+    redis: Any | None = None,
 ) -> None:
     """Terminally expire a voucher and strip every way back onto the router."""
     username = model.radius_username or model.hidden_username
@@ -1054,8 +1522,92 @@ def _expire_voucher(
             branch_id=model.branch_id,
             mac_address=mac,
             voucher_code=model.code,
+            remove_data_cap=model.data_limit_gb is not None,
+        )
+    if cap_queue is not None and model.data_limit_gb is not None:
+        _remove_cap_queue(
+            cap_queue=cap_queue,
+            redis=redis if redis is not None else get_redis(),
+            model=model,
         )
     _release_voucher_bindings(session, model.id, now, "EXPIRED")
+
+
+def _terminate_exhausted(
+    *,
+    session: Session,
+    model: VoucherModel,
+    lives: list[Any],
+    used_bytes: int,
+    reason: str,
+    sender: Any,
+    verifier: Any,
+    service: SessionService,
+    binding: RouteroSTrialBinding,
+    cap_queue: RouteroSCapQueue,
+    devices: Any,
+    adapter_factory: Any,
+    redis: Any,
+    now: datetime,
+) -> bool:
+    """Authoritative termination sequence for a cap/time-exhausted voucher.
+
+    Returns True when every live session was confirmed disconnected. Even when
+    a router does not confirm the kick, the RADIUS identity is deleted and the
+    voucher is marked EXPIRED so re-authentication is immediately rejected and
+    a zero-byte queue blocks whatever traffic escaped the kick.
+    """
+    username = model.radius_username or model.hidden_username
+    failed_lives: list[Any] = []
+    for live in lives:
+        if not _disconnect_live_session(
+            service=service,
+            sender=sender,
+            verifier=verifier,
+            session=session,
+            live=live,
+            username=username,
+            branch_id=model.branch_id,
+            devices=devices,
+            adapter_factory=adapter_factory,
+        ):
+            failed_lives.append(live)
+
+    _expire_voucher(
+        session=session,
+        binding=binding,
+        model=model,
+        now=now,
+        cap_queue=cap_queue,
+        redis=redis,
+    )
+
+    if failed_lives:
+        for live in failed_lives:
+            target = getattr(live, "ip", None)
+            if target:
+                _ensure_cap_queue(
+                    cap_queue=cap_queue,
+                    redis=redis,
+                    model=model,
+                    target=target,
+                    remaining_bytes=0,
+                    router_ip=getattr(live, "host_ip", None),
+                )
+                _mark_cap_orphan(redis, model.code)
+
+    logger.warning(
+        "Enforced %s for voucher %s (%s): used=%s bytes cap=%s bytes "
+        "sessions=%s disconnected=%s",
+        reason,
+        model.code,
+        username,
+        int(used_bytes),
+        _cap_bytes_for(model),
+        len(lives),
+        len(lives) - len(failed_lives),
+    )
+    return not failed_lives
 
 
 def _sync_radius_window(
@@ -1064,6 +1616,7 @@ def _sync_radius_window(
     username: str,
     remaining_seconds: int | None,
     expires_at: Any,
+    remaining_bytes: int | None = None,
 ) -> None:
     """Keep the RADIUS reply aligned with the remaining entitlement window."""
     if remaining_seconds is not None:
@@ -1103,6 +1656,64 @@ def _sync_radius_window(
                     value=radius_expiration(expires_at),
                 )
             )
+    if remaining_bytes is not None:
+        _sync_radius_data_cap(
+            session, username=username, remaining_bytes=remaining_bytes
+        )
+
+
+_DATA_CAP_ATTRIBUTES = (
+    "Mikrotik-Total-Limit",
+    "Mikrotik-Total-Limit-Gigawords",
+)
+
+
+def _sync_radius_data_cap(
+    session: Session, *, username: str, remaining_bytes: int
+) -> None:
+    """Advertise the *remaining* bytes in `radreply` (never on the group)."""
+    groupnames = list(
+        session.execute(
+            select(RadUserGroupModel.groupname).where(
+                RadUserGroupModel.username == username
+            )
+        ).scalars().all()
+    )
+    if groupnames:
+        session.execute(
+            delete(RadGroupReplyModel).where(
+                RadGroupReplyModel.groupname.in_(groupnames),
+                RadGroupReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
+            )
+        )
+    value = max(1, int(remaining_bytes))
+    desired = dict(total_limit_attributes(value))
+    existing_rows = list(
+        session.execute(
+            select(RadReplyModel).where(
+                RadReplyModel.username == username,
+                RadReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
+            )
+        ).scalars().all()
+    )
+    existing = {row.attribute: row.value for row in existing_rows}
+    if existing == desired:
+        return
+    session.execute(
+        delete(RadReplyModel).where(
+            RadReplyModel.username == username,
+            RadReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
+        )
+    )
+    for attribute, attr_value in desired.items():
+        session.add(
+            RadReplyModel(
+                username=username,
+                attribute=attribute,
+                op="=",
+                value=attr_value,
+            )
+        )
 
 
 def _accounted_seconds(session: Session, username: str) -> int:
@@ -1138,9 +1749,8 @@ def _accounted_bytes(session: Session, username: str) -> int:
 
 
 def _data_exhausted(model: VoucherModel, used_bytes: int) -> bool:
-    if not model.data_limit_gb:
-        return False
-    return int(used_bytes) >= int(model.data_limit_gb) * GIGABYTE_BYTES
+    cap = _cap_bytes_for(model)
+    return cap is not None and int(used_bytes) >= cap
 
 
 def _remaining_seconds_for(

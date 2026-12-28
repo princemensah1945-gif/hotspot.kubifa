@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.core.config import get_settings
 from app.devices.application.branch_queue import aggregate_queue_name
 from app.vouchers.domain.services.radius_limits import hotspot_profile_name
 
@@ -73,6 +74,7 @@ class RouteroSAntiTethering:
                     shared_users=shared,
                     parent_queue=parent_queue,
                 )
+                self._lower_interim_update(adapter)
                 adapter.ensure_firewall_filter(
                     comment=ttl_comment,
                     params={
@@ -123,6 +125,30 @@ class RouteroSAntiTethering:
                 except Exception:  # noqa: BLE001
                     pass
         return applied
+
+    @staticmethod
+    def _lower_interim_update(adapter: Any) -> None:
+        """Keep the hotspot server profile's interim accounting interval short."""
+        setter = getattr(adapter, "set_hotspot_profile_interim_update", None)
+        lister = getattr(adapter, "list_hotspot_profiles", None)
+        if not callable(setter) or not callable(lister):
+            return
+        try:
+            desired = max(
+                1, int(get_settings().radius_interim_interval_seconds)
+            )
+            for row in lister() or []:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or "").strip()
+                if not name:
+                    continue
+                setter(name=name, interval_seconds=desired)
+        except Exception:  # noqa: BLE001 - accounting cadence is best-effort
+            logger.warning(
+                "Could not lower hotspot radius-interim-update",
+                exc_info=True,
+            )
 
     def remove(
         self, *, branch_id: int, voucher_code: str, mac_address: str

@@ -8,6 +8,9 @@ from typing import Any
 from app.vouchers.infrastructure.network.routeros_antitether import (
     RouteroSAntiTethering,
 )
+from app.vouchers.infrastructure.network.routeros_cap_queue import (
+    RouteroSCapQueue,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +24,7 @@ class RouteroSTrialBinding:
         self._devices = devices
         self._adapters = adapter_factory
         self._anti = RouteroSAntiTethering(devices, adapter_factory)
+        self._cap_queue = RouteroSCapQueue(devices, adapter_factory)
 
     def bind(
         self,
@@ -57,6 +61,7 @@ class RouteroSTrialBinding:
         branch_id: int,
         mac_address: str,
         voucher_code: str,
+        remove_data_cap: bool = False,
         **_kwargs: Any,
     ) -> bool:
         removed = self._apply(
@@ -70,7 +75,19 @@ class RouteroSTrialBinding:
             voucher_code=voucher_code,
             mac_address=mac_address,
         )
-        return removed or cleaned
+        cap_removed = 0
+        if remove_data_cap:
+            try:
+                cap_removed = self._cap_queue.remove(
+                    branch_id=branch_id, voucher_code=voucher_code
+                )
+            except Exception:  # noqa: BLE001 - cleanup must not block unbind
+                logger.warning(
+                    "RouterOS cap queue removal failed for %s",
+                    voucher_code,
+                    exc_info=True,
+                )
+        return removed or cleaned or cap_removed > 0
 
     def _apply(
         self,

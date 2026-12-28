@@ -22,6 +22,7 @@ export interface CustomerSession {
   branch_name: string | null
   branch_location: string | null
   voucher_code: string | null
+  plan_name: string | null
   /** "2 hours" / "3 days" - the plan snapshot stored on the voucher. */
   billing: string | null
   max_devices: number | null
@@ -33,6 +34,8 @@ export interface CustomerSession {
   bytes_in: number
   bytes_out: number
   client_ip: string | null
+  data_limit_gb: number | null
+  remaining_bytes: number | null
   live: boolean
   router_reachable: boolean
   last_updated: string | null

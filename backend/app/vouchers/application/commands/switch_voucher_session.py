@@ -30,6 +30,7 @@ from app.vouchers.domain.exceptions import (
     VoucherTrialNotSwitchable,
     VoucherVoided,
 )
+from app.vouchers.domain.services.provisioning_call import call_provision
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 
@@ -44,6 +45,7 @@ class SwitchProvisioner(Protocol):
         mac: MacAddress,
         expires_at: datetime,
         session_timeout_seconds: int | None = None,
+        remaining_bytes: int | None = None,
     ) -> None: ...
 
 
@@ -254,6 +256,9 @@ class SwitchVoucherSessionHandler:
         remaining = self._remaining_seconds(voucher)
         if remaining <= 0:
             raise VoucherExpired(voucher.expires_at)
+        remaining_bytes = self._remaining_bytes(voucher)
+        if remaining_bytes is not None and remaining_bytes <= 0:
+            raise VoucherExpired(voucher.expires_at)
         return expires_at, remaining
 
     # ------------------------------------------------------------- internals
@@ -396,15 +401,18 @@ class SwitchVoucherSessionHandler:
                 branch_id=branch_id,
                 mac_address=old_mac,
                 voucher_code=voucher.code.value,
+                remove_data_cap=voucher.data_limit_gb is not None,
             )
 
         # Provision the new MAC while preserving the voucher's original window.
         try:
-            self._provisioner.provision(
+            call_provision(
+                self._provisioner,
                 voucher=voucher,
                 mac=mac,
                 expires_at=expires_at,
                 session_timeout_seconds=remaining,
+                remaining_bytes=self._remaining_bytes(voucher),
             )
         except Exception as exc:  # noqa: BLE001 - map to domain provisioning error
             logger.exception(
@@ -542,6 +550,25 @@ class SwitchVoucherSessionHandler:
                 self._sleep(self._verification_delay_seconds)
         del nas_ip
         return False
+
+    def _remaining_bytes(self, voucher: Voucher) -> int | None:
+        """Remaining byte allowance (None for unlimited plans)."""
+        cap = voucher.data_limit_bytes
+        if cap is None:
+            return None
+        reader = getattr(self._vouchers, "used_data_bytes", None)
+        used = 0
+        if callable(reader):
+            try:
+                used = max(0, int(reader(voucher.hidden_username) or 0))
+            except Exception:  # noqa: BLE001 - fall back to zero used
+                logger.warning(
+                    "Could not read radacct byte usage for %s",
+                    voucher.code.masked,
+                    exc_info=True,
+                )
+                used = 0
+        return max(0, cap - used)
 
     def _resolve_nas_ip(
         self,
@@ -807,7 +834,12 @@ class SwitchVoucherSessionHandler:
             )
 
     def _unbind_router(
-        self, *, branch_id: int, mac_address: str, voucher_code: str
+        self,
+        *,
+        branch_id: int,
+        mac_address: str,
+        voucher_code: str,
+        remove_data_cap: bool = False,
     ) -> None:
         if self._router_binding is None:
             return
@@ -816,6 +848,7 @@ class SwitchVoucherSessionHandler:
                 branch_id=branch_id,
                 mac_address=mac_address,
                 voucher_code=voucher_code,
+                remove_data_cap=remove_data_cap,
             )
         except Exception:  # noqa: BLE001
             logger.warning(

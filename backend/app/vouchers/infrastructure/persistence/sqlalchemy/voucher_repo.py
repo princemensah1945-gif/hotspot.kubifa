@@ -169,6 +169,24 @@ class SqlAlchemyVoucherRepository:
         ).scalar_one()
         return max(0, int(value or 0))
 
+    def used_data_bytes(self, username: str) -> int:
+        """Total accounted bytes (in + out) for a RADIUS username."""
+        value = self._session.execute(
+            text(
+                """
+                SELECT COALESCE(
+                           SUM(COALESCE(acctinputoctets, 0)
+                               + COALESCE(acctoutputoctets, 0)),
+                           0
+                       )
+                  FROM radacct
+                 WHERE username = :username
+                """
+            ),
+            {"username": username},
+        ).scalar_one()
+        return max(0, int(value or 0))
+
     def active_session_nas_ips(self, username: str) -> list[str]:
         """Current open-session NAS IPs for a RADIUS username (fallback NAS lookup)."""
         rows = self._session.execute(

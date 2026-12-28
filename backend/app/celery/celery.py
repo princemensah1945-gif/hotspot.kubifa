@@ -124,6 +124,12 @@ celery.conf.update(
             "task": "vouchers.enforce_entitlements",
             "schedule": float(settings.entitlement_sweep_interval_seconds),
         },
+        # Hard data cap watcher: reads live router byte counters and tears
+        # down capped sessions immediately when the allowance is reached.
+        "enforce-data-caps": {
+            "task": "vouchers.enforce_data_caps",
+            "schedule": float(settings.data_cap_watch_interval_seconds),
+        },
     },
 )
 

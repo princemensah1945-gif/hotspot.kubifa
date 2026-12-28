@@ -37,6 +37,7 @@ from app.vouchers.domain.exceptions import (
 )
 from app.vouchers.domain.ports.coa_sender import CoaSenderPort
 from app.vouchers.domain.repositories.voucher_repository import VoucherRepository
+from app.vouchers.domain.services.provisioning_call import call_provision
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.phone import normalise_phone_e164
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
@@ -54,6 +55,7 @@ class NetworkProvisioner(Protocol):
         mac: MacAddress,
         expires_at: datetime,
         session_timeout_seconds: int | None = None,
+        remaining_bytes: int | None = None,
     ) -> None: ...
 
 
@@ -218,8 +220,12 @@ class RedemptionService:
                 raise
 
         try:
-            self._provisioner.provision(
-                voucher=voucher, mac=mac, expires_at=expires_at
+            call_provision(
+                self._provisioner,
+                voucher=voucher,
+                mac=mac,
+                expires_at=expires_at,
+                remaining_bytes=self._remaining_bytes(voucher),
             )
         except Exception as exc:
             if voucher.plan_type is PlanType.FREE_TRIAL:
@@ -311,6 +317,9 @@ class RedemptionService:
         remaining = self._remaining_seconds(voucher)
         if remaining <= 0:
             raise VoucherExpired(voucher.expires_at)
+        remaining_bytes = self._remaining_bytes(voucher)
+        if remaining_bytes is not None and remaining_bytes <= 0:
+            raise VoucherExpired(voucher.expires_at)
 
         bindings_before = self._list_bindings(voucher.id)
         active_macs = self._resolve_active_macs(voucher, now)
@@ -335,6 +344,7 @@ class RedemptionService:
                 mac,
                 expires_at,
                 session_timeout_seconds=remaining,
+                remaining_bytes=remaining_bytes,
             )
             self._sync_radius_binding_macs(voucher, [mac.value, *active_macs])
             self._bind_router(
@@ -368,6 +378,7 @@ class RedemptionService:
             mac,
             expires_at,
             session_timeout_seconds=remaining,
+            remaining_bytes=remaining_bytes,
         )
         all_macs = [mac.value, *active_macs]
         self._sync_radius_binding_macs(voucher, all_macs)
@@ -515,6 +526,29 @@ class RedemptionService:
                 used = 0
         return max(0, voucher.duration_seconds - used)
 
+    def _remaining_bytes(self, voucher: Voucher) -> int | None:
+        """Remaining byte allowance (None for unlimited plans).
+
+        A reconnect/reprovision must advertise the bytes still owed to the
+        customer, never the full plan cap again.
+        """
+        cap = voucher.data_limit_bytes
+        if cap is None:
+            return None
+        reader = getattr(self._repository, "used_data_bytes", None)
+        used = 0
+        if callable(reader):
+            try:
+                used = max(0, int(reader(voucher.hidden_username) or 0))
+            except Exception:  # noqa: BLE001 - fall back to zero used
+                logger.warning(
+                    "Could not read radacct byte usage for %s",
+                    voucher.code.masked,
+                    exc_info=True,
+                )
+                used = 0
+        return max(0, cap - used)
+
     def _reprovision(
         self,
         voucher: Voucher,
@@ -522,14 +556,17 @@ class RedemptionService:
         expires_at: datetime,
         *,
         session_timeout_seconds: int | None = None,
+        remaining_bytes: int | None = None,
     ) -> None:
         """Write the RADIUS rows again without touching the voucher window."""
         try:
-            self._provisioner.provision(
+            call_provision(
+                self._provisioner,
                 voucher=voucher,
                 mac=mac,
                 expires_at=expires_at,
                 session_timeout_seconds=session_timeout_seconds,
+                remaining_bytes=remaining_bytes,
             )
         except Exception as exc:
             logger.exception(
@@ -573,7 +610,12 @@ class RedemptionService:
             )
 
     def _unbind_router(
-        self, *, branch_id: int, mac_address: str, voucher_code: str
+        self,
+        *,
+        branch_id: int,
+        mac_address: str,
+        voucher_code: str,
+        remove_data_cap: bool = False,
     ) -> None:
         if self._router_binding is None:
             return
@@ -582,6 +624,7 @@ class RedemptionService:
                 branch_id=branch_id,
                 mac_address=mac_address,
                 voucher_code=voucher_code,
+                remove_data_cap=remove_data_cap,
             )
         except Exception:  # noqa: BLE001
             logger.warning(

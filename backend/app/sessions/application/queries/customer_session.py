@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from app.shared.clock import utcnow
+from app.shared.units import GIGABYTE_BYTES
 
 ACTIVE = "ACTIVE"
 DISCONNECTED = "DISCONNECTED"
@@ -59,6 +60,9 @@ class CustomerSessionDTO:
     live: bool = False
     router_reachable: bool = False
     last_updated: datetime | None = None
+    data_limit_gb: int | None = None
+    remaining_bytes: int | None = None
+    plan_name: str | None = None
 
 
 class GetCustomerSessionHandler:
@@ -146,6 +150,35 @@ class GetCustomerSessionHandler:
         if remaining is not None and remaining <= 0:
             expired = True
 
+        live_bytes_in = int(live_state.get("bytes_in") or 0) if live_active else 0
+        live_bytes_out = int(live_state.get("bytes_out") or 0) if live_active else 0
+        bytes_in = (
+            int(acct.get("acctinputoctets") or 0)
+            + live_bytes_in
+            + open_totals.bytes_in
+        )
+        bytes_out = (
+            int(acct.get("acctoutputoctets") or 0)
+            + live_bytes_out
+            + open_totals.bytes_out
+        )
+        data_limit_gb = row.get("data_limit_gb")
+        cap_bytes = (
+            int(data_limit_gb) * GIGABYTE_BYTES
+            if data_limit_gb not in (None, 0)
+            else None
+        )
+        used_bytes = max(0, bytes_in) + max(0, bytes_out)
+        remaining_bytes = (
+            max(0, cap_bytes - used_bytes) if cap_bytes is not None else None
+        )
+        if cap_bytes is not None and used_bytes >= cap_bytes:
+            # A data cap is terminal: reflect expired + zero remaining bytes
+            # even before the enforcement worker's DB commit is visible.
+            expired = True
+            remaining_bytes = 0
+            hidden = False
+
         accounting_fresh = False
         if not live_active and open_totals.latest_at is not None:
             age = (now - _naive_utc(open_totals.latest_at)).total_seconds()
@@ -168,14 +201,6 @@ class GetCustomerSessionHandler:
             # accounting confirms it.
             status = UNKNOWN
 
-        live_bytes_in = int(live_state.get("bytes_in") or 0) if live_active else 0
-        live_bytes_out = int(live_state.get("bytes_out") or 0) if live_active else 0
-        bytes_in = int(acct.get("acctinputoctets") or 0) + live_bytes_in + open_totals.bytes_in
-        bytes_out = (
-            int(acct.get("acctoutputoctets") or 0)
-            + live_bytes_out
-            + open_totals.bytes_out
-        )
         client_ip = (
             live_state.get("address")
             if live_active
@@ -202,6 +227,13 @@ class GetCustomerSessionHandler:
             live=live_active,
             router_reachable=live_reachable,
             last_updated=now,
+            data_limit_gb=(
+                int(data_limit_gb)
+                if data_limit_gb not in (None, 0)
+                else None
+            ),
+            remaining_bytes=remaining_bytes,
+            plan_name=row.get("plan_name"),
         )
 
 
