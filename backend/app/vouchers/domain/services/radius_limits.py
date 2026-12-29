@@ -7,7 +7,7 @@ values identically and can be unit-tested without a database.
 from __future__ import annotations
 
 from app.shared.bandwidth import router_rate
-from app.shared.units import GIGABYTE_BYTES, GIGAWORD_BYTES
+from app.shared.units import GIGAWORD_BYTES, gb_to_bytes
 
 
 def format_rate_limit(
@@ -61,18 +61,21 @@ def total_limit_attributes(total_bytes: int | None) -> list[tuple[str, str]]:
     ]
 
 
-def data_cap_attributes(data_limit_gb: int | None) -> list[tuple[str, str]]:
+def data_cap_attributes(
+    data_limit_gb: float | int | None,
+) -> list[tuple[str, str]]:
     """Return RADIUS (attribute, value) pairs for a plan's full data cap."""
-    if data_limit_gb is None:
+    cap_bytes = gb_to_bytes(data_limit_gb)
+    if cap_bytes is None:
         return []
-    return total_limit_attributes(int(data_limit_gb) * GIGABYTE_BYTES)
+    return total_limit_attributes(cap_bytes)
 
 
 def remaining_data_cap_bytes(
-    data_limit_gb: int | None, used_bytes: int
+    data_limit_gb: float | int | None, used_bytes: int
 ) -> int | None:
     """Bytes left on a capped plan, clamped at zero (None = unlimited)."""
-    if data_limit_gb is None:
+    cap_bytes = gb_to_bytes(data_limit_gb)
+    if cap_bytes is None:
         return None
-    cap_bytes = int(data_limit_gb) * GIGABYTE_BYTES
     return max(0, cap_bytes - max(0, int(used_bytes)))

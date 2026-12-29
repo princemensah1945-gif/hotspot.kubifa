@@ -35,6 +35,12 @@ export interface CustomerSession {
   bytes_out: number
   client_ip: string | null
   data_limit_gb: number | null
+  /** Exact byte fields from the API - never rounded display strings. */
+  data_limit_bytes?: number | null
+  bytes_used?: number
+  bytes_remaining?: number | null
+  data_used_gb?: number
+  data_remaining_gb?: number | null
   remaining_bytes: number | null
   live: boolean
   router_reachable: boolean
@@ -140,16 +146,47 @@ export function formatSeconds(total: number): string {
   return `${seconds}s`
 }
 
-/** `13002342` -> `"12.4 MB"`. */
-export function formatBytes(bytes: number): string {
-  if (!bytes) return '0 MB'
+/**
+ * Format an API timestamp as a clear UTC clock: `2026-12-29 09:47:26 UTC`.
+ * Naive timestamps are treated as UTC (the API always emits UTC).
+ */
+export function formatUpdatedUtc(value: string | null): string {
+  if (!value) return '—'
+  const normalised = /([zZ]|[+-]\d{2}:?\d{2})$/.test(value)
+    ? value
+    : `${value}Z`
+  const parsed = new Date(normalised)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return (
+    `${parsed.getUTCFullYear()}-${pad(parsed.getUTCMonth() + 1)}-` +
+    `${pad(parsed.getUTCDate())} ${pad(parsed.getUTCHours())}:` +
+    `${pad(parsed.getUTCMinutes())}:${pad(parsed.getUTCSeconds())} UTC`
+  )
+}
 
-  const units = ['B', 'KB', 'MB', 'GB']
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
+/**
+ * Exact byte formatter: never truncates fractional MB/GB away.
+ *
+ * Examples: 44.3 MB -> "44.3 MB", 482.7 MB -> "482.7 MB",
+ * 14.49 GB -> "14.49 GB".
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB'
+
+  const KB = 1024
+  const MB = 1024 ** 2
+  const GB = 1024 ** 3
+
+  if (bytes >= GB) return `${(bytes / GB).toFixed(2)} GB`
+  if (bytes >= MB) {
+    const mb = bytes / MB
+    const text = (mb >= 100 ? mb.toFixed(1) : mb.toFixed(2)).replace(
+      /\.?0+$/,
+      '',
+    )
+    return `${text} MB`
   }
-  return `${value.toFixed(unit > 1 && value < 10 ? 1 : 0)} ${units[unit]}`
+  if (bytes >= KB) return `${(bytes / KB).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
 }

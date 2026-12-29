@@ -38,8 +38,11 @@ class VoucherLookup:
     #: Octets consumed by completed sessions (in = upload, out = download).
     used_bytes_in: int = 0
     used_bytes_out: int = 0
-    #: Plan snapshot: data cap in GB (null = unlimited).
-    data_limit_gb: int | None = None
+    #: Still-open accounting for this MAC's current connection.
+    open_bytes_in: int = 0
+    open_bytes_out: int = 0
+    #: Plan snapshot: data cap in GB, decimals allowed (null = unlimited).
+    data_limit_gb: float | None = None
     #: Plan snapshot: FUP configured on the voucher.
     fup_enabled: bool = False
     #: Set when the FUP sweep throttled this voucher's RADIUS speeds.

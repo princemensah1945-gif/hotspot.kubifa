@@ -159,7 +159,9 @@ class VoucherModel(Base):
         String(16), nullable=False, default="PAID", server_default=text("'PAID'")
     )
     idle_timeout_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    data_limit_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data_limit_gb: Mapped[float | None] = mapped_column(
+        Numeric(12, 2, asdecimal=False), nullable=True
+    )
     burst_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("0")
     )

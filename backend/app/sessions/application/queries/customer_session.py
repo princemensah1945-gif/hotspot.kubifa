@@ -11,10 +11,43 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Protocol
 
+from app.sessions.domain.services.usage import total_usage_bytes
 from app.shared.clock import utcnow
 from app.shared.units import GIGABYTE_BYTES
+
+_GB_QUANT = Decimal("0.01")
+
+
+def _positive_gb(value: Any) -> Decimal | None:
+    """Parse a stored GB limit, preserving decimals (e.g. 7.7, 8.2)."""
+    if value is None:
+        return None
+    try:
+        gb = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not gb.is_finite() or gb <= 0:
+        return None
+    return gb
+
+
+def _gb_limit_bytes(value: Any) -> int | None:
+    gb = _positive_gb(value)
+    if gb is None:
+        return None
+    return int(gb * GIGABYTE_BYTES)
+
+
+def _bytes_to_gb(value: int | None) -> float | None:
+    if value is None:
+        return None
+    gb = (Decimal(max(0, int(value))) / Decimal(GIGABYTE_BYTES)).quantize(
+        _GB_QUANT, rounding=ROUND_HALF_UP
+    )
+    return float(gb)
 
 ACTIVE = "ACTIVE"
 DISCONNECTED = "DISCONNECTED"
@@ -60,8 +93,14 @@ class CustomerSessionDTO:
     live: bool = False
     router_reachable: bool = False
     last_updated: datetime | None = None
-    data_limit_gb: int | None = None
+    # Decimal GB values so 7.7 GB plans are not truncated to 7 GB.
+    data_limit_gb: float | None = None
+    data_limit_bytes: int | None = None
+    bytes_used: int = 0
+    bytes_remaining: int | None = None
     remaining_bytes: int | None = None
+    data_used_gb: float = 0.0
+    data_remaining_gb: float | None = None
     plan_name: str | None = None
 
 
@@ -125,15 +164,13 @@ class GetCustomerSessionHandler:
         allowance = _allowance_seconds(row["billing_cycle"], row["duration"])
         live_uptime = int(live_state.get("uptime_seconds") or 0)
         acct_used = int(acct.get("acctsessiontime") or 0)
-        # Completed sessions + the current live session. Open radacct rows are
-        # the same session the router reports (interim updates every 5 minutes);
-        # exclude the live MAC so its counters are never added twice.
-        open_totals = _open_accounting_totals(
-            open_rows,
-            exclude_mac=live_mac if live_active and live_mac else None,
-        )
+        # Open radacct rows: the row for the live MAC (or one without a
+        # Calling-Station-Id) belongs to the current connection; open rows for
+        # other MACs are separate devices on the same voucher.
+        open_live, open_other = _split_open_totals(open_rows, live_mac)
+        open_totals = _open_accounting_totals(open_rows)
         if live_active:
-            used = acct_used + live_uptime + open_totals.used_seconds
+            used = acct_used + live_uptime + open_other.used_seconds
         else:
             used = acct_used + open_totals.used_seconds
         if used <= 0:
@@ -152,26 +189,28 @@ class GetCustomerSessionHandler:
 
         live_bytes_in = int(live_state.get("bytes_in") or 0) if live_active else 0
         live_bytes_out = int(live_state.get("bytes_out") or 0) if live_active else 0
-        bytes_in = (
-            int(acct.get("acctinputoctets") or 0)
-            + live_bytes_in
-            + open_totals.bytes_in
+        # Same formula the admin Live Sessions table uses: completed RADIUS
+        # accounting + the current connection's max(router counters, open
+        # interim row) + any other device's open accounting.
+        bytes_in, bytes_out = total_usage_bytes(
+            closed_in=int(acct.get("acctinputoctets") or 0),
+            closed_out=int(acct.get("acctoutputoctets") or 0),
+            open_in=open_live.bytes_in,
+            open_out=open_live.bytes_out,
+            live_in=live_bytes_in,
+            live_out=live_bytes_out,
+            other_open_in=open_other.bytes_in,
+            other_open_out=open_other.bytes_out,
         )
-        bytes_out = (
-            int(acct.get("acctoutputoctets") or 0)
-            + live_bytes_out
-            + open_totals.bytes_out
-        )
-        data_limit_gb = row.get("data_limit_gb")
-        cap_bytes = (
-            int(data_limit_gb) * GIGABYTE_BYTES
-            if data_limit_gb not in (None, 0)
-            else None
-        )
+        data_limit_gb = _positive_gb(row.get("data_limit_gb"))
+        cap_bytes = _gb_limit_bytes(data_limit_gb)
         used_bytes = max(0, bytes_in) + max(0, bytes_out)
         remaining_bytes = (
             max(0, cap_bytes - used_bytes) if cap_bytes is not None else None
         )
+        used_gb = _bytes_to_gb(used_bytes) or 0.0
+        remaining_gb = _bytes_to_gb(remaining_bytes)
+        limit_gb_float = float(data_limit_gb) if data_limit_gb is not None else None
         if cap_bytes is not None and used_bytes >= cap_bytes:
             # A data cap is terminal: reflect expired + zero remaining bytes
             # even before the enforcement worker's DB commit is visible.
@@ -227,12 +266,13 @@ class GetCustomerSessionHandler:
             live=live_active,
             router_reachable=live_reachable,
             last_updated=now,
-            data_limit_gb=(
-                int(data_limit_gb)
-                if data_limit_gb not in (None, 0)
-                else None
-            ),
+            data_limit_gb=limit_gb_float,
+            data_limit_bytes=cap_bytes,
+            bytes_used=used_bytes,
+            bytes_remaining=remaining_bytes,
             remaining_bytes=remaining_bytes,
+            data_used_gb=used_gb,
+            data_remaining_gb=remaining_gb,
             plan_name=row.get("plan_name"),
         )
 
@@ -257,6 +297,13 @@ def _not_found(now: datetime | None = None) -> CustomerSessionDTO:
         live=False,
         router_reachable=False,
         last_updated=now,
+        data_limit_gb=None,
+        data_limit_bytes=None,
+        bytes_used=0,
+        bytes_remaining=None,
+        remaining_bytes=None,
+        data_used_gb=0.0,
+        data_remaining_gb=None,
     )
 
 
@@ -290,6 +337,27 @@ def _fallback_used_seconds(
     if start is None:
         return 0
     return max(0, int((now - _naive_utc(start)).total_seconds()))
+
+
+def _split_open_totals(
+    rows: list[dict[str, Any]], live_mac: str | None
+) -> tuple[_OpenAccountingTotals, _OpenAccountingTotals]:
+    """Split open accounting into current-connection and other-device rows."""
+    wanted = _normalise_mac(live_mac) if live_mac else ""
+    live_rows: list[dict[str, Any]] = []
+    other_rows: list[dict[str, Any]] = []
+    for row in rows:
+        row_mac = _normalise_mac(row.get("callingstationid"))
+        if wanted and row_mac and row_mac != wanted:
+            other_rows.append(row)
+        else:
+            # Matching MAC, or empty Calling-Station-Id (cannot be proven to
+            # be another device => belongs to the current connection).
+            live_rows.append(row)
+    return (
+        _open_accounting_totals(live_rows),
+        _open_accounting_totals(other_rows),
+    )
 
 
 def _open_accounting_totals(

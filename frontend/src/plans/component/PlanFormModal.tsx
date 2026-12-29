@@ -155,6 +155,21 @@ function optionalWhole(value: string): number | null {
   return /^\d+$/.test(text) ? Number(text) : Number.NaN
 }
 
+/**
+ * Decimal GB limit: accepts 7.7, 8.2, 8.5, 0.5, 10 (up to 2 decimals).
+ * Blank = unlimited. Anything else returns NaN so validation rejects it.
+ */
+export function parseDataLimitGb(value: string): number | null {
+  const text = value.trim()
+  if (!text) return null
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return Number.NaN
+  const parsed = Number(text)
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1_000_000) {
+    return Number.NaN
+  }
+  return parsed
+}
+
 function validate(
   values: FormValues,
   branches: Branch[],
@@ -240,9 +255,10 @@ function validate(
     errors.idle_timeout_minutes = 'Enter idle timeout in whole minutes.'
   }
 
-  const dataLimit = optionalWhole(values.data_limit_gb)
-  if (dataLimit !== null && (Number.isNaN(dataLimit) || dataLimit < 1)) {
-    errors.data_limit_gb = 'Enter a whole GB amount or leave blank for unlimited.'
+  const dataLimit = parseDataLimitGb(values.data_limit_gb)
+  if (dataLimit !== null && Number.isNaN(dataLimit)) {
+    errors.data_limit_gb =
+      'Enter a valid GB amount (e.g. 7.5) or leave blank for unlimited.'
   }
 
   if (values.burst_mode !== 'OFF') {
@@ -418,7 +434,7 @@ export function PlanFormModal({
     const download = parseMbps(values.download_speed_mbps)
     const devices = parseWhole(values.max_devices)
     const idle = optionalWhole(values.idle_timeout_minutes)
-    const dataLimit = optionalWhole(values.data_limit_gb)
+    const dataLimit = parseDataLimitGb(values.data_limit_gb)
     const burstEnabled = values.burst_mode !== 'OFF'
 
     let burstMultiplier: number | null = null
@@ -831,7 +847,8 @@ export function PlanFormModal({
             id="plan-data-limit"
             className={FIELD_CLASS}
             value={values.data_limit_gb}
-            inputMode="numeric"
+            inputMode="decimal"
+            step="any"
             placeholder="Unlimited"
             disabled={isSaving}
             aria-invalid={Boolean(fieldErrors.data_limit_gb)}

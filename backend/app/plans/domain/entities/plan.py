@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
 from app.plans.domain.exceptions import InvalidPlan
-from app.shared.units import GIGABYTE_BYTES
+from app.shared.units import GIGABYTE_BYTES, gb_to_bytes
 
 _MAX_NAME_LENGTH = 128
 _MAX_DURATION = 3650  # ten years; guards against accidental huge values
@@ -73,7 +74,8 @@ class Plan:
     trial_daily_cap: int = 50
     trial_cooldown_hours: int = 24
     idle_timeout_minutes: int | None = None
-    data_limit_gb: int | None = None
+    #: Decimal GB limit (e.g. 7.7, 8.2). None = unlimited.
+    data_limit_gb: float | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
     burst_upload_mbps: float | None = None
@@ -155,12 +157,20 @@ class Plan:
             raise InvalidPlan(
                 f"Idle timeout must be between 1 and {_MAX_IDLE_MINUTES} minutes."
             )
-        if self.data_limit_gb is not None and not (
-            1 <= self.data_limit_gb <= _MAX_DATA_GB
-        ):
-            raise InvalidPlan(
-                f"Data limit must be between 1 and {_MAX_DATA_GB} GB."
-            )
+        if self.data_limit_gb is not None:
+            try:
+                data_limit = Decimal(str(self.data_limit_gb))
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise InvalidPlan("Data limit must be a number.") from exc
+            if not data_limit.is_finite() or not (0 < data_limit <= _MAX_DATA_GB):
+                raise InvalidPlan(
+                    f"Data limit must be greater than 0 and at most {_MAX_DATA_GB} GB."
+                )
+            if data_limit != data_limit.quantize(Decimal("0.01")):
+                raise InvalidPlan(
+                    "Data limit can have at most 2 decimal places."
+                )
+            self.data_limit_gb = float(data_limit)
         self._validate_burst()
         self._validate_fup()
 
@@ -229,9 +239,7 @@ class Plan:
 
     @property
     def data_limit_bytes(self) -> int | None:
-        if self.data_limit_gb is None:
-            return None
-        return self.data_limit_gb * GIGABYTE_BYTES
+        return gb_to_bytes(self.data_limit_gb)
 
     @property
     def fup_trigger_bytes(self) -> int | None:

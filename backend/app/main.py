@@ -12,6 +12,7 @@ router in `app/admin/route.py` and reuse `service.py` as-is.
 
 from __future__ import annotations
 
+import logging
 import time
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -20,6 +21,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
 from app.admin.route import router as admin_auth_router
@@ -58,6 +60,7 @@ from app.vouchers.presentation.http.voucher_router import router as voucher_rout
 from app.vpn.presentation.http.vpn_router import router as vpn_router
 
 _PROCESS_STARTED_AT = time.time()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -122,6 +125,22 @@ async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
         exc.to_payload(),
         status_code=exc.http_status,
         headers=exc.headers or None,
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def handle_database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+    """Never leak SQL syntax, table names or stack traces to clients."""
+    logger.error(
+        "database_error path=%s method=%s error=%s",
+        request.url.path,
+        request.method,
+        type(exc).__name__,
+        exc_info=True,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error."},
     )
 
 

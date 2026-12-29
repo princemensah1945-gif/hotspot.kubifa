@@ -29,7 +29,7 @@ class CreatePlanCommand:
     trial_daily_cap: int = 50
     trial_cooldown_hours: int = 24
     idle_timeout_minutes: int | None = None
-    data_limit_gb: int | None = None
+    data_limit_gb: float | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
     burst_upload_mbps: float | None = None

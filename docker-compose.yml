@@ -197,6 +197,43 @@ services:
     networks: [hotspot.kubifa_net]
     logging: *default-logging
 
+  # One-shot schema bootstrap (same script as production): applies
+  # infra/mysql/init/*.sql and the idempotent ALTER migrations to EXISTING
+  # dev volumes, which MySQL's initdb never re-runs. Keeps things like the
+  # DECIMAL(12,2) data_limit_gb columns in sync without `down -v`.
+  db-init:
+    image: mysql:8.0.40
+    container_name: hotspot.kubifa-db-init
+    restart: "no"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hotspot.kubifa}
+      MYSQL_USER: ${MYSQL_USER:-hotspot.kubifa_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-radius}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:?set RADIUS_DB_PASSWORD in .env}
+      DB_INIT_ROLES: "0"
+      TZ: ${TZ:-UTC}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        if [ ! -f /bootstrap/bootstrap.sh ]; then
+          echo "db-init: FATAL: /bootstrap/bootstrap.sh is missing." >&2
+          exit 1
+        fi
+        exec /bin/sh /bootstrap/bootstrap.sh
+    volumes:
+      - ./infra/mysql:/bootstrap:ro
+    networks: [hotspot.kubifa_net]
+    logging: *default-logging
+
   # ---------------------------------------------------------------------------
   # Redis 7 - cache, session state, Celery broker + result backend.
   # ---------------------------------------------------------------------------
@@ -282,6 +319,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       # The API seeds RADIUS state and the health gate expects a live AAA
@@ -330,6 +369,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       freeradius:
@@ -376,6 +417,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       freeradius:

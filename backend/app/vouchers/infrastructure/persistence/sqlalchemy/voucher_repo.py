@@ -1586,7 +1586,11 @@ def _to_entity(model: VoucherModel) -> Voucher:
         radius_username=model.radius_username,
         radius_password=radius_password,
         idle_timeout_minutes=model.idle_timeout_minutes,
-        data_limit_gb=model.data_limit_gb,
+        data_limit_gb=(
+            float(model.data_limit_gb)
+            if model.data_limit_gb is not None
+            else None
+        ),
         burst_enabled=bool(model.burst_enabled),
         burst_multiplier=model.burst_multiplier,
         burst_upload_mbps=(

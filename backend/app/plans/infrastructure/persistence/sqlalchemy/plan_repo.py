@@ -167,7 +167,7 @@ def _to_entity(model: PlanModel) -> Plan:
         trial_daily_cap=int(model.trial_daily_cap or 50),
         trial_cooldown_hours=int(model.trial_cooldown_hours or 24),
         idle_timeout_minutes=model.idle_timeout_minutes,
-        data_limit_gb=model.data_limit_gb,
+        data_limit_gb=_optional_float(model.data_limit_gb),
         burst_enabled=bool(model.burst_enabled),
         burst_multiplier=model.burst_multiplier,
         burst_upload_mbps=_optional_float(model.burst_upload_mbps),

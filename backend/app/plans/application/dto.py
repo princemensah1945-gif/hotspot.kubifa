@@ -27,7 +27,7 @@ class PlanDTO:
     trial_daily_cap: int
     trial_cooldown_hours: int
     idle_timeout_minutes: int | None
-    data_limit_gb: int | None
+    data_limit_gb: float | None
     burst_enabled: bool
     burst_multiplier: int | None
     burst_upload_mbps: float | None

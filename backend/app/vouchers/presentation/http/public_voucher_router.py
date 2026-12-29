@@ -11,6 +11,7 @@ provider signature instead (and is server-to-server, so CORS is irrelevant).
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -18,7 +19,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.admin.controller import get_rate_limiter
 from app.branches.domain.repositories.branch_repository import BranchRepository
@@ -138,6 +139,9 @@ from app.vouchers.domain.repositories.voucher_transaction_repository import (
 from app.vouchers.domain.services.redemption_service import RedemptionService
 from app.vouchers.domain.value_objects.mac_address import MacAddress
 from app.vouchers.domain.value_objects.phone import normalise_phone_e164
+from app.vouchers.domain.value_objects.switch_secret import (
+    normalise_switch_secret,
+)
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 from app.vouchers.infrastructure.network.coa_verifier import RouterCoaVerifier
 from app.vouchers.infrastructure.network.device_mac_verifier import RouterMacVerifier
@@ -560,6 +564,14 @@ class SwitchVoucherRequest(BaseModel):
     switch_secret: str = Field(min_length=1, max_length=32)
     portal_token: str = Field(min_length=16, max_length=512)
 
+    @field_validator("switch_secret")
+    @classmethod
+    def _validate_switch_secret(cls, value: str) -> str:
+        cleaned = normalise_switch_secret(value)
+        if not re.fullmatch(r"[A-Z0-9]{8}", cleaned):
+            raise ValueError("Switch secret must be 8 alphanumeric characters.")
+        return cleaned
+
 
 class SwitchVoucherResponse(BaseModel):
     status: str = "switched"
@@ -606,6 +618,20 @@ class WebhookResponse(BaseModel):
 
 
 # --------------------------------------------------------------- routes ---
+_CODE_INPUT_RE = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+def _validated_voucher_code(raw: object) -> str:
+    """Reject malformed/special-char codes before any DB access."""
+    text = str(raw or "").strip()
+    if not text or not _CODE_INPUT_RE.fullmatch(text):
+        raise HTTPException(status_code=400, detail="invalid_voucher_code")
+    try:
+        return VoucherCode(text).value
+    except VoucherCodeInvalid as exc:
+        raise HTTPException(status_code=400, detail="invalid_voucher_code") from exc
+
+
 def _require_portal_context(request: Request, portal_token: str) -> dict:
     context = verify_portal_context_token(portal_token)
     if context is None:
@@ -1205,12 +1231,9 @@ def redeem(
     mac = _context_mac(context)
     context_branch_id = _context_branch_id(context)
 
-    # Canonical form matches what the table stores; a malformed code is kept
-    # as typed so the failed attempt is still visible on the Finance page.
-    try:
-        canonical = VoucherCode(payload.voucher_code).value
-    except VoucherCodeInvalid:
-        canonical = payload.voucher_code
+    # Strict canonicalization: SQLi/special-char payloads are rejected here,
+    # before any voucher lookup or rate-limit key touches the database.
+    canonical = _validated_voucher_code(payload.voucher_code)
 
     settings = get_settings()
     _consume_or_raise(
@@ -1250,7 +1273,7 @@ def redeem(
     try:
         voucher = handler.handle(
             RedeemVoucherCommand(
-                voucher_code=payload.voucher_code,
+                voucher_code=canonical,
                 mac_address=mac.value,
                 phone=payload.phone,
             )
@@ -1337,10 +1360,7 @@ def switch_voucher_session(
     context = _require_portal_context(request, payload.portal_token)
     mac = _context_mac(context)
     context_branch_id = _context_branch_id(context)
-    try:
-        canonical = VoucherCode(payload.voucher_code).value
-    except VoucherCodeInvalid:
-        canonical = payload.voucher_code
+    canonical = _validated_voucher_code(payload.voucher_code)
 
     settings = get_settings()
     _consume_or_raise(
@@ -1360,10 +1380,10 @@ def switch_voucher_session(
     try:
         result = handler.handle(
             SwitchVoucherSessionCommand(
-                voucher_code=payload.voucher_code,
+                voucher_code=canonical,
                 branch_id=context_branch_id,
                 mac_address=mac.value,
-                switch_secret=payload.switch_secret,
+                switch_secret=normalise_switch_secret(payload.switch_secret),
             )
         )
     except VoucherError as error:

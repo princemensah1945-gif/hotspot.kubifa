@@ -6,6 +6,7 @@ import {
   scheduleErrorMessage,
   scheduleService,
   type SchedulesOverview,
+  type TaskRunStatus,
 } from '@/schedules/service/scheduleService'
 
 const POLL_INTERVAL_MS = 15_000
@@ -20,7 +21,9 @@ export interface UseSchedulesOverviewResult {
   error: string | null
 }
 
-export function useSchedulesOverview(): UseSchedulesOverviewResult {
+export function useSchedulesOverview(
+  statusFilter: TaskRunStatus | null = null,
+): UseSchedulesOverviewResult {
   const [data, setData] = useState<SchedulesOverview | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -35,7 +38,10 @@ export function useSchedulesOverview(): UseSchedulesOverviewResult {
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const response = await scheduleService.overview({}, signal)
+      const response = await scheduleService.overview(
+        statusFilter ? { status: statusFilter } : {},
+        signal,
+      )
       if (!mounted.current) return
       setData(response)
       setError(null)
@@ -45,7 +51,7 @@ export function useSchedulesOverview(): UseSchedulesOverviewResult {
     } finally {
       if (mounted.current) setIsLoading(false)
     }
-  }, [])
+  }, [statusFilter])
 
   useEffect(() => {
     const controller = new AbortController()

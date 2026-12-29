@@ -67,6 +67,8 @@ def format_cadence(schedule: Any) -> str:
         except (TypeError, ValueError):
             return str(schedule) or "custom"
 
+    if seconds >= 86_400 and seconds % 86_400 == 0:
+        return f"every {int(seconds // 86_400)}d"
     if seconds == int(seconds):
         return f"every {int(seconds)}s"
     return f"every {seconds:g}s"

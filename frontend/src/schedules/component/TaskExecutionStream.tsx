@@ -15,6 +15,8 @@ import {
 export interface TaskExecutionStreamProps {
   events: TaskExecutionEvent[]
   isLoading?: boolean
+  statusFilter?: TaskRunStatus | null
+  onClearFilter?: () => void
 }
 
 interface BubbleStyle {
@@ -79,6 +81,8 @@ function bubbleStyle(status: TaskRunStatus): CSSProperties {
 export function TaskExecutionStream({
   events,
   isLoading = false,
+  statusFilter = null,
+  onClearFilter,
 }: TaskExecutionStreamProps) {
   return (
     <section className="rounded-2xl bg-[var(--bg-main)] shadow-none">
@@ -91,9 +95,19 @@ export function TaskExecutionStream({
             Newest task events first · timestamps in UTC
           </p>
         </div>
-        <span className="inline-flex items-center rounded-full border border-[var(--text)] bg-[var(--bg-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--muted)]">
-          Yellow = Started · Green = Success · Red = Failure
-        </span>
+        {statusFilter ? (
+          <button
+            type="button"
+            onClick={onClearFilter}
+            className="inline-flex items-center gap-2 rounded-full bg-[color-mix(in_srgb,var(--accent)_10%,white)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[color-mix(in_srgb,var(--accent)_18%,white)]"
+          >
+            Showing: {statusFilter} only · Clear filter
+          </button>
+        ) : (
+          <span className="inline-flex items-center rounded-full border border-[var(--text)] bg-[var(--bg-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--muted)]">
+            Yellow = Started · Green = Success · Red = Failure
+          </span>
+        )}
       </div>
 
       <div
@@ -106,7 +120,9 @@ export function TaskExecutionStream({
 
         {!isLoading && events.length === 0 ? (
           <div className="rounded-[4px] bg-[var(--bg-soft)] px-4 py-8 text-center text-sm text-[var(--muted)]">
-            No task executions recorded yet.
+            {statusFilter
+              ? `No ${statusFilter.toLowerCase()} tasks found in the recent window.`
+              : 'No task executions recorded yet.'}
           </div>
         ) : null}
 

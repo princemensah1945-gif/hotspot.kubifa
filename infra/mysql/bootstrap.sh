@@ -139,6 +139,19 @@ ensure_decimal_mbps_column branches download_capacity_mbps "NULL DEFAULT NULL"
 ensure_decimal_mbps_column branches pcq_download_rate "NOT NULL DEFAULT 0"
 ensure_decimal_mbps_column branches pcq_upload_rate "NOT NULL DEFAULT 0"
 
+# Decimal Data Limit (GB) support (e.g. 7.7, 8.2, 0.5). New schemas create
+# DECIMAL(12,2) directly; existing INT columns are widened once, guarded by
+# information_schema so re-running stays a no-op.
+ensure_decimal_gb_column() {
+	table="$1"; column="$2"
+	type=$(mysql_app -N -e "SELECT DATA_TYPE FROM information_schema.COLUMNS
+	  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$table' AND COLUMN_NAME = '$column'")
+	if [ -n "$type" ] && [ "$type" != "decimal" ]; then
+		echo "db-init: widening $table.$column to DECIMAL(12,2)"
+		mysql_app -e "ALTER TABLE \`$table\` MODIFY COLUMN \`$column\` DECIMAL(12,2) NULL DEFAULT NULL;"
+	fi
+}
+
 for table in plans vouchers; do
 	ensure_decimal_mbps_column "$table" upload_speed_mbps "NOT NULL"
 	ensure_decimal_mbps_column "$table" download_speed_mbps "NOT NULL"
@@ -148,6 +161,7 @@ for table in plans vouchers; do
 	ensure_decimal_mbps_column "$table" burst_threshold_download_mbps "NULL DEFAULT NULL"
 	ensure_decimal_mbps_column "$table" fup_reduced_upload_mbps "NULL DEFAULT NULL"
 	ensure_decimal_mbps_column "$table" fup_reduced_download_mbps "NULL DEFAULT NULL"
+	ensure_decimal_gb_column "$table" data_limit_gb
 done
 
 # Expired-voucher retention: `expired_at` is the single terminal timestamp the

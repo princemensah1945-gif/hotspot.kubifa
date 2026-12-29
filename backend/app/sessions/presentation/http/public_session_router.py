@@ -192,8 +192,13 @@ class CustomerSessionResponse(BaseModel):
     live: bool = False
     router_reachable: bool = False
     last_updated: datetime | None = None
-    data_limit_gb: int | None = None
+    data_limit_gb: float | None = None
+    data_limit_bytes: int | None = None
+    bytes_used: int = 0
+    bytes_remaining: int | None = None
     remaining_bytes: int | None = None
+    data_used_gb: float = 0.0
+    data_remaining_gb: float | None = None
     plan_name: str | None = None
     read_only: bool = False
 

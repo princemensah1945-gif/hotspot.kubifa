@@ -7,6 +7,7 @@ import { usePublicSession } from '@/sessions/hook/usePublicSession'
 import {
   formatBytes,
   formatSeconds,
+  formatUpdatedUtc,
   publicSessionService,
   sessionErrorMessage,
   voucherLookupErrorMessage,
@@ -54,20 +55,6 @@ function hotspotName(session: CustomerSession | null): string {
     session?.branch_location?.trim() ||
     'Kubifa'
   return /hotspot$/i.test(base) ? base : `${base} Hotspot`
-}
-
-function formatUpdated(value: string | null): string {
-  if (!value) return '—'
-  const normalised = /([zZ]|[+-]\d{2}:?\d{2})$/.test(value)
-    ? value
-    : `${value}Z`
-  const parsed = new Date(normalised)
-  if (Number.isNaN(parsed.getTime())) return '—'
-  return parsed.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
 }
 
 function formatRemaining(value: number | null): string {
@@ -221,7 +208,7 @@ export function StatusPage() {
           },
           {
             label: 'Last updated',
-            value: formatUpdated(session.last_updated),
+            value: formatUpdatedUtc(session.last_updated),
           },
         ]
 

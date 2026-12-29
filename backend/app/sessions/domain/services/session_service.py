@@ -39,6 +39,7 @@ from app.sessions.domain.repositories.session_repository import (
     SessionRepository,
     VoucherLookup,
 )
+from app.sessions.domain.services.usage import current_session_bytes
 from app.shared.clock import utcnow
 
 _DEVICE_PAGE_LIMIT: Final = 500
@@ -566,12 +567,25 @@ def _data_used_bytes(
     The two sets are disjoint, so adding them can not double count a byte, and
     it works when the device is offline too (the live counters are then zero).
     """
-    upload = int((lookup.used_bytes_in if lookup else 0) or 0)
-    download = int((lookup.used_bytes_out if lookup else 0) or 0)
+    closed_in = int((lookup.used_bytes_in if lookup else 0) or 0)
+    closed_out = int((lookup.used_bytes_out if lookup else 0) or 0)
+    open_in = int((lookup.open_bytes_in if lookup else 0) or 0)
+    open_out = int((lookup.open_bytes_out if lookup else 0) or 0)
+    live_in = 0
+    live_out = 0
     if draft.state in (ACTIVE, IDLE):
-        upload += max(0, int(draft.bytes_in or 0))
-        download += max(0, int(draft.bytes_out or 0))
-    return upload, download
+        live_in = max(0, int(draft.bytes_in or 0))
+        live_out = max(0, int(draft.bytes_out or 0))
+    # Same formula as the customer /status page: the router counters and the
+    # open interim row describe the same session, so never sum them - take the
+    # max per direction so neither source's lag under-reports usage.
+    add_in, add_out = current_session_bytes(
+        open_in=open_in,
+        open_out=open_out,
+        live_in=live_in,
+        live_out=live_out,
+    )
+    return closed_in + add_in, closed_out + add_out
 
 
 def _remaining_seconds(

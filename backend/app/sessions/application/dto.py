@@ -48,7 +48,7 @@ class LiveSessionDTO:
     data_used_in: int
     data_used_out: int
     data_used_bytes: int
-    data_limit_gb: int | None
+    data_limit_gb: float | None
     fup_enabled: bool
     fup_throttled: bool
 

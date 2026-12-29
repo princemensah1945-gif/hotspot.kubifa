@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from app.shared.bandwidth import mbps_token
-from app.shared.units import GIGABYTE_BYTES
+from app.shared.units import gb_to_bytes
 from app.vouchers.domain.exceptions import VoucherError
 from app.vouchers.domain.services.radius_limits import (
     data_cap_attributes,
@@ -104,7 +104,8 @@ class Voucher:
     radius_username: str | None = None
     radius_password: str | None = None
     idle_timeout_minutes: int | None = None
-    data_limit_gb: int | None = None
+    #: Snapshot of the plan's decimal GB limit (e.g. 7.7). None = unlimited.
+    data_limit_gb: float | None = None
     burst_enabled: bool = False
     burst_multiplier: int | None = None
     burst_upload_mbps: float | None = None
@@ -253,9 +254,7 @@ class Voucher:
     @property
     def data_limit_bytes(self) -> int | None:
         """Absolute byte cap for the voucher (None = unlimited)."""
-        if self.data_limit_gb is None:
-            return None
-        return int(self.data_limit_gb) * GIGABYTE_BYTES
+        return gb_to_bytes(self.data_limit_gb)
 
     @property
     def data_cap_radius_attributes(self) -> list[tuple[str, str]]:

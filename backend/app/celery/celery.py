@@ -17,6 +17,8 @@ Adding a queue: add it to the routing below, then start a worker with
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from celery import Celery
 from celery.schedules import crontab
 
@@ -91,19 +93,6 @@ celery.conf.update(
             "task": "vpn.check_health",
             "schedule": float(settings.vpn_health_interval_seconds),
         },
-        # Trim the Incident Log once a day (00:01 UTC) using
-        # ALERT_LOG_RETENTION_DAYS; closed rows older than the window go.
-        "purge-incident-log": {
-            "task": "alerts.purge_incident_log",
-            "schedule": crontab(hour=0, minute=1),
-        },
-        # Expired Voucher retention: delete terminally EXPIRED vouchers older
-        # than VOUCHER_EXPIRED_RETENTION_DAYS (plus stale handoff/OTP rows and
-        # orphan RADIUS identities) once a day at 00:01 UTC.
-        "purge-expired-vouchers": {
-            "task": "vouchers.purge_expired",
-            "schedule": crontab(hour=0, minute=1),
-        },
         # Fair Usage Policy: watch radacct usage for unlimited plans and
         # throttle crossed sessions via CoA-Request.
         "enforce-fup": {
@@ -141,6 +130,21 @@ celery.conf.update(
     },
 )
 
+# Retention purges run on the retention window itself, not every midnight:
+# ALERT_LOG_RETENTION_DAYS (default 30) and VOUCHER_EXPIRED_RETENTION_DAYS
+# (default 30). 0 disables the schedule entirely.
+_alert_retention_days = int(settings.alert_log_retention_days or 0)
+_voucher_retention_days = int(settings.voucher_expired_retention_days or 0)
+if _alert_retention_days > 0:
+    celery.conf.beat_schedule["purge-incident-log"] = {
+        "task": "alerts.purge_incident_log",
+        "schedule": timedelta(days=_alert_retention_days),
+    }
+if _voucher_retention_days > 0:
+    celery.conf.beat_schedule["purge-expired-vouchers"] = {
+        "task": "vouchers.purge_expired",
+        "schedule": timedelta(days=_voucher_retention_days),
+    }
 # Persist sanitized STARTED/SUCCESS/FAILURE task-run history for every task.
 register_task_run_signals()
 

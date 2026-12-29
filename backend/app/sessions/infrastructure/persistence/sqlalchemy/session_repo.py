@@ -89,6 +89,7 @@ class SqlAlchemySessionRepository(SessionRepository):
                 vouchers.c.id,
                 vouchers.c.code,
                 vouchers.c.hidden_username,
+                vouchers.c.radius_username,
                 vouchers.c.plan_id,
                 vouchers.c.mac_address,
                 vouchers.c.status,
@@ -111,9 +112,23 @@ class SqlAlchemySessionRepository(SessionRepository):
         rows = self._session.execute(statement).all()
         rows_by_id = {int(row.id): row for row in rows}
 
-        usernames = {str(row.hidden_username) for row in rows}
+        # Legacy vouchers can hold different values in `radius_username` and
+        # `hidden_username`; accounting rows may sit under either, so query
+        # both (the same pair the customer status query uses).
+        usernames_by_voucher: dict[int, set[str]] = {}
+        all_usernames: set[str] = set()
+        for row in rows:
+            names = {
+                str(value)
+                for value in (row.radius_username, row.hidden_username)
+                if value
+            }
+            usernames_by_voucher[int(row.id)] = names
+            all_usernames |= names
+
         used_by_username: dict[str, tuple[int, int, int]] = {}
-        if usernames:
+        open_by_user_mac: dict[tuple[str, str], tuple[int, int]] = {}
+        if all_usernames:
             used_rows = self._session.execute(
                 text(
                     """
@@ -127,7 +142,7 @@ class SqlAlchemySessionRepository(SessionRepository):
                      GROUP BY username
                     """
                 ).bindparams(bindparam("usernames", expanding=True)),
-                {"usernames": sorted(usernames)},
+                {"usernames": sorted(all_usernames)},
             ).all()
             used_by_username = {
                 str(row.username): (
@@ -137,11 +152,62 @@ class SqlAlchemySessionRepository(SessionRepository):
                 )
                 for row in used_rows
             }
+            open_rows = self._session.execute(
+                text(
+                    """
+                    SELECT username,
+                           callingstationid,
+                           COALESCE(SUM(acctinputoctets), 0) AS open_bytes_in,
+                           COALESCE(SUM(acctoutputoctets), 0) AS open_bytes_out
+                      FROM radacct
+                     WHERE username IN :usernames
+                       AND acctstoptime IS NULL
+                     GROUP BY username, callingstationid
+                    """
+                ).bindparams(bindparam("usernames", expanding=True)),
+                {"usernames": sorted(all_usernames)},
+            ).all()
+            for open_row in open_rows:
+                key = (
+                    str(open_row.username),
+                    normalise_mac(open_row.callingstationid) or "",
+                )
+                prev_in, prev_out = open_by_user_mac.get(key, (0, 0))
+                open_by_user_mac[key] = (
+                    prev_in + int(open_row.open_bytes_in or 0),
+                    prev_out + int(open_row.open_bytes_out or 0),
+                )
+
+        def _open_totals_for(voucher_id: int, mac: str) -> tuple[int, int]:
+            names = usernames_by_voucher.get(voucher_id, set())
+            canonical = normalise_mac(mac) or ""
+            total_in = 0
+            total_out = 0
+            for name in names:
+                for row_mac in (canonical, ""):
+                    value = open_by_user_mac.get((name, row_mac))
+                    if value is None:
+                        continue
+                    total_in += value[0]
+                    total_out += value[1]
+            return total_in, total_out
 
         def build_lookup(row, mac: str) -> VoucherLookup:
-            used = used_by_username.get(str(row.hidden_username), (0, 0, 0))
+            voucher_id = int(row.id)
+            names = usernames_by_voucher.get(voucher_id, set())
+            used_seconds = 0
+            used_in = 0
+            used_out = 0
+            for name in names:
+                seconds, bytes_in, bytes_out = used_by_username.get(
+                    name, (0, 0, 0)
+                )
+                used_seconds += seconds
+                used_in += bytes_in
+                used_out += bytes_out
+            open_in, open_out = _open_totals_for(voucher_id, mac)
             return VoucherLookup(
-                voucher_id=int(row.id),
+                voucher_id=voucher_id,
                 code=str(row.code),
                 hidden_username=str(row.hidden_username),
                 plan_id=int(row.plan_id),
@@ -163,11 +229,13 @@ class SqlAlchemySessionRepository(SessionRepository):
                     if row.expiry_days is not None
                     else None
                 ),
-                used_seconds=used[0],
-                used_bytes_in=used[1],
-                used_bytes_out=used[2],
+                used_seconds=used_seconds,
+                used_bytes_in=used_in,
+                used_bytes_out=used_out,
+                open_bytes_in=open_in,
+                open_bytes_out=open_out,
                 data_limit_gb=(
-                    int(row.data_limit_gb)
+                    float(row.data_limit_gb)
                     if row.data_limit_gb is not None
                     else None
                 ),

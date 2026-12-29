@@ -1,13 +1,17 @@
 /** Read-only Schedules & Logs monitoring page (`/schedules`). */
 
+import { useState } from 'react'
+
 import { styles } from '@/core/global_theme/styles'
 import { SchedulesKpiStrip } from '@/schedules/component/SchedulesKpiStrip'
 import { StaticSchedulesTable } from '@/schedules/component/StaticSchedulesTable'
 import { TaskExecutionStream } from '@/schedules/component/TaskExecutionStream'
 import { useSchedulesOverview } from '@/schedules/hook/useSchedulesOverview'
+import type { TaskRunStatus } from '@/schedules/service/scheduleService'
 
 export function SchedulesLogsPage() {
-  const { data, isLoading, error } = useSchedulesOverview()
+  const [statusFilter, setStatusFilter] = useState<TaskRunStatus | null>(null)
+  const { data, isLoading, error } = useSchedulesOverview(statusFilter)
 
   return (
     <div className="space-y-6">
@@ -28,11 +32,17 @@ export function SchedulesLogsPage() {
         </p>
       ) : null}
 
-      <SchedulesKpiStrip kpis={data?.kpis ?? null} />
+      <SchedulesKpiStrip
+        kpis={data?.kpis ?? null}
+        activeFilter={statusFilter}
+        onFilterChange={setStatusFilter}
+      />
 
       <TaskExecutionStream
         events={data?.stream ?? []}
         isLoading={isLoading}
+        statusFilter={statusFilter}
+        onClearFilter={() => setStatusFilter(null)}
       />
 
       <section className="rounded-2xl bg-[var(--bg-main)] shadow-none">

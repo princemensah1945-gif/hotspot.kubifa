@@ -15,8 +15,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
+from decimal import Decimal, InvalidOperation
+
 from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
@@ -43,6 +51,21 @@ from app.plans.infrastructure.persistence.sqlalchemy.plan_repo import (
 from app.shared.persistence.dependencies import get_db
 
 router = APIRouter(prefix="/plans", tags=["plans"])
+
+
+def _validate_gb_limit(value: float | None) -> float | None:
+    """Allow decimals like 7.7/8.2/0.5 (max 2 decimal places)."""
+    if value is None:
+        return None
+    try:
+        gb = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError("Enter a valid GB amount (e.g. 7.5).") from exc
+    if not gb.is_finite() or not (0 < gb <= 1_000_000):
+        raise ValueError("Enter a valid GB amount (e.g. 7.5).")
+    if gb != gb.quantize(Decimal("0.01")):
+        raise ValueError("Data limit can have at most 2 decimal places.")
+    return float(gb)
 
 
 # ------------------------------------------------------------ composition ---
@@ -96,7 +119,7 @@ class CreatePlanRequest(BaseModel):
     trial_daily_cap: int = Field(default=50, ge=1, le=100_000)
     trial_cooldown_hours: int = Field(default=24, ge=0, le=8_760)
     idle_timeout_minutes: int | None = Field(default=None, ge=1, le=10_080)
-    data_limit_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    data_limit_gb: float | None = Field(default=None, gt=0, le=1_000_000)
     burst_enabled: bool = False
     burst_multiplier: Literal[2, 3, 5, 10] | None = None
     burst_upload_mbps: float | None = Field(default=None, gt=0, le=1_000_000)
@@ -112,6 +135,11 @@ class CreatePlanRequest(BaseModel):
     fup_trigger_gb: int | None = Field(default=None, ge=1, le=1_000_000)
     fup_reduced_upload_mbps: float | None = Field(default=None, gt=0, le=100_000)
     fup_reduced_download_mbps: float | None = Field(default=None, gt=0, le=100_000)
+
+    @field_validator("data_limit_gb")
+    @classmethod
+    def _check_data_limit_gb(cls, value: float | None) -> float | None:
+        return _validate_gb_limit(value)
 
 
 class UpdatePlanRequest(BaseModel):
@@ -137,7 +165,7 @@ class UpdatePlanRequest(BaseModel):
     trial_daily_cap: int | None = Field(default=None, ge=1, le=100_000)
     trial_cooldown_hours: int | None = Field(default=None, ge=0, le=8_760)
     idle_timeout_minutes: int | None = Field(default=None, ge=1, le=10_080)
-    data_limit_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    data_limit_gb: float | None = Field(default=None, gt=0, le=1_000_000)
     burst_enabled: bool | None = None
     burst_multiplier: Literal[2, 3, 5, 10] | None = None
     burst_upload_mbps: float | None = Field(default=None, gt=0, le=1_000_000)
@@ -153,6 +181,11 @@ class UpdatePlanRequest(BaseModel):
     fup_trigger_gb: int | None = Field(default=None, ge=1, le=1_000_000)
     fup_reduced_upload_mbps: float | None = Field(default=None, gt=0, le=100_000)
     fup_reduced_download_mbps: float | None = Field(default=None, gt=0, le=100_000)
+
+    @field_validator("data_limit_gb")
+    @classmethod
+    def _check_data_limit_gb(cls, value: float | None) -> float | None:
+        return _validate_gb_limit(value)
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> "UpdatePlanRequest":
@@ -181,7 +214,7 @@ class PlanResponse(BaseModel):
     trial_daily_cap: int
     trial_cooldown_hours: int
     idle_timeout_minutes: int | None
-    data_limit_gb: int | None
+    data_limit_gb: float | None
     burst_enabled: bool
     burst_multiplier: int | None
     burst_upload_mbps: float | None

@@ -46,7 +46,7 @@ from app.sessions.infrastructure.persistence.sqlalchemy.session_repo import (
 from app.shared.clock import utcnow
 from app.shared.persistence.base import session_scope
 from app.shared.redis import get_redis
-from app.shared.units import GIGABYTE_BYTES
+from app.shared.units import GIGABYTE_BYTES, gb_to_bytes
 from app.vouchers.domain.entities.voucher import VoucherStatus
 from app.vouchers.domain.services.radius_limits import (
     format_rate_limit,
@@ -1273,9 +1273,7 @@ def _authoritative_live_bytes(
 
 
 def _cap_bytes_for(model: VoucherModel) -> int | None:
-    if model.data_limit_gb is None or int(model.data_limit_gb) <= 0:
-        return None
-    return int(model.data_limit_gb) * GIGABYTE_BYTES
+    return gb_to_bytes(model.data_limit_gb)
 
 
 def _remaining_cap_bytes_for(

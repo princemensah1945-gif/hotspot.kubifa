@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
 from app.core.db import get_engine
@@ -47,10 +47,10 @@ _ACCOUNTING_SQL = text(
            MAX(r.acctstoptime) AS acctstoptime,
            MAX(r.framedipaddress) AS framedipaddress
       FROM radacct r
-     WHERE r.username = :username
+     WHERE r.username IN :usernames
        AND r.acctstoptime IS NOT NULL
     """
-)
+).bindparams(bindparam("usernames", expanding=True))
 
 # Current, still-open sessions. RouterOS sends interim updates every 5 minutes
 # (configured on the hotspot server profile), so these rows carry recent usage
@@ -66,11 +66,11 @@ _OPEN_ACCOUNTING_SQL = text(
            MAX(r.acctupdatetime) AS acctupdatetime,
            MAX(r.framedipaddress) AS framedipaddress
       FROM radacct r
-     WHERE r.username = :username
+     WHERE r.username IN :usernames
        AND r.acctstoptime IS NULL
      GROUP BY r.callingstationid
     """
-)
+).bindparams(bindparam("usernames", expanding=True))
 
 
 _BINDINGS_SQL = text(
@@ -102,17 +102,37 @@ class SqlAlchemyCustomerSessionReader:
             if voucher is None:
                 return None
 
-            username = voucher["radius_username"] or voucher["hidden_username"]
-            acct = (
-                connection.execute(_ACCOUNTING_SQL, {"username": username})
-                .mappings()
-                .first()
+            # Legacy vouchers can hold different values in `radius_username`
+            # and `hidden_username`; RADIUS accounting may be stored under
+            # either one, so query both (same pair the voucher queries use).
+            usernames = sorted(
+                {
+                    str(value)
+                    for value in (
+                        voucher["radius_username"],
+                        voucher["hidden_username"],
+                    )
+                    if value
+                }
             )
-            open_acct = (
-                connection.execute(_OPEN_ACCOUNTING_SQL, {"username": username})
-                .mappings()
-                .all()
-            )
+            if usernames:
+                acct = (
+                    connection.execute(
+                        _ACCOUNTING_SQL, {"usernames": usernames}
+                    )
+                    .mappings()
+                    .first()
+                )
+                open_acct = (
+                    connection.execute(
+                        _OPEN_ACCOUNTING_SQL, {"usernames": usernames}
+                    )
+                    .mappings()
+                    .all()
+                )
+            else:
+                acct = None
+                open_acct = []
             try:
                 binding_rows = (
                     connection.execute(

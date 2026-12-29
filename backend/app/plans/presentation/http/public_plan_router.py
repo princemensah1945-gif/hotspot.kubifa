@@ -43,7 +43,7 @@ class PublicPlanResponse(BaseModel):
     max_devices: int
     plan_type: str
     idle_timeout_minutes: int | None
-    data_limit_gb: int | None
+    data_limit_gb: float | None
     fup_enabled: bool
     fup_trigger_gb: int | None
 

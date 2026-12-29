@@ -87,7 +87,7 @@ class LiveSession:
     remaining_seconds: int | None = None
     total_bytes_in: int = 0
     total_bytes_out: int = 0
-    data_limit_gb: int | None = None
+    data_limit_gb: float | None = None
     fup_enabled: bool = False
     fup_throttled_at: datetime | None = None
 
