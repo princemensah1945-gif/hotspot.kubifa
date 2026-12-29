@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, Sequence
 
+from app.sessions.domain.entities.voucher_usage import VoucherUsageSnapshot
+
 
 @dataclass(frozen=True, slots=True)
 class VoucherLookup:
@@ -41,6 +43,8 @@ class VoucherLookup:
     #: Still-open accounting for this MAC's current connection.
     open_bytes_in: int = 0
     open_bytes_out: int = 0
+    #: Canonical RADIUS snapshot (single source of truth for byte usage).
+    usage_snapshot: VoucherUsageSnapshot | None = None
     #: Plan snapshot: data cap in GB, decimals allowed (null = unlimited).
     data_limit_gb: float | None = None
     #: Plan snapshot: FUP configured on the voucher.

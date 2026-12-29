@@ -19,6 +19,7 @@ from app.sessions.domain.repositories.session_repository import (
     SessionRepository,
     VoucherLookup,
 )
+from app.sessions.domain.services.usage import usage_totals
 from app.shared.clock import utcnow
 
 if TYPE_CHECKING:  # typing only - keeps the domain/infrastructure edge thin
@@ -87,10 +88,26 @@ def _to_session(
     lookup = lookups.get(canonical_mac) if canonical_mac else None
     live_in = _int_or_none(row.get("bytes-in")) or 0
     live_out = _int_or_none(row.get("bytes-out")) or 0
-    completed_in = int(lookup.used_bytes_in or 0) if lookup else 0
-    completed_out = int(lookup.used_bytes_out or 0) if lookup else 0
-    data_used_in = completed_in + max(0, live_in)
-    data_used_out = completed_out + max(0, live_out)
+    snapshot = lookup.usage_snapshot if lookup else None
+    if snapshot is not None:
+        live_by_mac: dict[str, tuple[int, int]] = {}
+        if canonical_mac:
+            live_by_mac[canonical_mac] = (
+                max(0, live_in),
+                max(0, live_out),
+            )
+        totals = usage_totals(
+            snapshot,
+            current_mac=canonical_mac,
+            live_by_mac=live_by_mac,
+        )
+        data_used_in = totals.bytes_in
+        data_used_out = totals.bytes_out
+    else:
+        completed_in = int(lookup.used_bytes_in or 0) if lookup else 0
+        completed_out = int(lookup.used_bytes_out or 0) if lookup else 0
+        data_used_in = completed_in + max(0, live_in)
+        data_used_out = completed_out + max(0, live_out)
     return HotspotSessionDTO(
         session_id=str(row.get("id") or row.get(".id") or ""),
         username=str(row.get("user") or row.get("username") or ""),

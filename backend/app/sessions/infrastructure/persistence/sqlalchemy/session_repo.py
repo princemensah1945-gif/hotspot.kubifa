@@ -9,13 +9,21 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import bindparam, delete, func, or_, select, text
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.sessions.application.usage.voucher_usage_service import (
+    VoucherUsageService,
+)
 from app.sessions.domain.entities.live_session import normalise_mac
+from app.sessions.domain.entities.voucher_usage import VoucherUsageSnapshot
 from app.sessions.domain.repositories.session_repository import (
     SessionRepository,
     VoucherLookup,
+)
+from app.sessions.domain.services.usage import split_open_usage
+from app.sessions.infrastructure.persistence.sqlalchemy.voucher_usage_repo import (
+    SqlAlchemyVoucherUsageRepository,
 )
 from app.sessions.infrastructure.persistence.sqlalchemy.models import (
     plans,
@@ -112,100 +120,25 @@ class SqlAlchemySessionRepository(SessionRepository):
         rows = self._session.execute(statement).all()
         rows_by_id = {int(row.id): row for row in rows}
 
-        # Legacy vouchers can hold different values in `radius_username` and
-        # `hidden_username`; accounting rows may sit under either, so query
-        # both (the same pair the customer status query uses).
-        usernames_by_voucher: dict[int, set[str]] = {}
-        all_usernames: set[str] = set()
-        for row in rows:
-            names = {
-                str(value)
-                for value in (row.radius_username, row.hidden_username)
-                if value
-            }
-            usernames_by_voucher[int(row.id)] = names
-            all_usernames |= names
-
-        used_by_username: dict[str, tuple[int, int, int]] = {}
-        open_by_user_mac: dict[tuple[str, str], tuple[int, int]] = {}
-        if all_usernames:
-            used_rows = self._session.execute(
-                text(
-                    """
-                    SELECT username,
-                           COALESCE(SUM(acctsessiontime), 0) AS used_seconds,
-                           COALESCE(SUM(acctinputoctets), 0) AS used_bytes_in,
-                           COALESCE(SUM(acctoutputoctets), 0) AS used_bytes_out
-                      FROM radacct
-                     WHERE username IN :usernames
-                       AND acctstoptime IS NOT NULL
-                     GROUP BY username
-                    """
-                ).bindparams(bindparam("usernames", expanding=True)),
-                {"usernames": sorted(all_usernames)},
-            ).all()
-            used_by_username = {
-                str(row.username): (
-                    int(row.used_seconds or 0),
-                    int(row.used_bytes_in or 0),
-                    int(row.used_bytes_out or 0),
-                )
-                for row in used_rows
-            }
-            open_rows = self._session.execute(
-                text(
-                    """
-                    SELECT username,
-                           callingstationid,
-                           COALESCE(SUM(acctinputoctets), 0) AS open_bytes_in,
-                           COALESCE(SUM(acctoutputoctets), 0) AS open_bytes_out
-                      FROM radacct
-                     WHERE username IN :usernames
-                       AND acctstoptime IS NULL
-                     GROUP BY username, callingstationid
-                    """
-                ).bindparams(bindparam("usernames", expanding=True)),
-                {"usernames": sorted(all_usernames)},
-            ).all()
-            for open_row in open_rows:
-                key = (
-                    str(open_row.username),
-                    normalise_mac(open_row.callingstationid) or "",
-                )
-                prev_in, prev_out = open_by_user_mac.get(key, (0, 0))
-                open_by_user_mac[key] = (
-                    prev_in + int(open_row.open_bytes_in or 0),
-                    prev_out + int(open_row.open_bytes_out or 0),
-                )
-
-        def _open_totals_for(voucher_id: int, mac: str) -> tuple[int, int]:
-            names = usernames_by_voucher.get(voucher_id, set())
-            canonical = normalise_mac(mac) or ""
-            total_in = 0
-            total_out = 0
-            for name in names:
-                for row_mac in (canonical, ""):
-                    value = open_by_user_mac.get((name, row_mac))
-                    if value is None:
-                        continue
-                    total_in += value[0]
-                    total_out += value[1]
-            return total_in, total_out
+        # One canonical snapshot per voucher: resolves every RADIUS username
+        # form once and serves both admin Live Sessions and the customer
+        # `/status` handler so the two can never drift.
+        usage_service = VoucherUsageService(
+            SqlAlchemyVoucherUsageRepository(session=self._session)
+        )
+        snapshots = usage_service.snapshots(sorted(rows_by_id))
 
         def build_lookup(row, mac: str) -> VoucherLookup:
             voucher_id = int(row.id)
-            names = usernames_by_voucher.get(voucher_id, set())
-            used_seconds = 0
-            used_in = 0
-            used_out = 0
-            for name in names:
-                seconds, bytes_in, bytes_out = used_by_username.get(
-                    name, (0, 0, 0)
-                )
-                used_seconds += seconds
-                used_in += bytes_in
-                used_out += bytes_out
-            open_in, open_out = _open_totals_for(voucher_id, mac)
+            snapshot: VoucherUsageSnapshot | None = snapshots.get(
+                voucher_id
+            )
+            current_open, _other_open = (
+                split_open_usage(snapshot, mac)
+                if snapshot is not None
+                else (None, None)
+            )
+            closed = snapshot.closed if snapshot is not None else None
             return VoucherLookup(
                 voucher_id=voucher_id,
                 code=str(row.code),
@@ -229,11 +162,26 @@ class SqlAlchemySessionRepository(SessionRepository):
                     if row.expiry_days is not None
                     else None
                 ),
-                used_seconds=used_seconds,
-                used_bytes_in=used_in,
-                used_bytes_out=used_out,
-                open_bytes_in=open_in,
-                open_bytes_out=open_out,
+                used_seconds=max(0, int(closed.seconds or 0))
+                if closed is not None
+                else 0,
+                used_bytes_in=max(0, int(closed.bytes_in or 0))
+                if closed is not None
+                else 0,
+                used_bytes_out=max(0, int(closed.bytes_out or 0))
+                if closed is not None
+                else 0,
+                open_bytes_in=(
+                    max(0, int(current_open.bytes_in or 0))
+                    if current_open is not None
+                    else 0
+                ),
+                open_bytes_out=(
+                    max(0, int(current_open.bytes_out or 0))
+                    if current_open is not None
+                    else 0
+                ),
+                usage_snapshot=snapshot,
                 data_limit_gb=(
                     float(row.data_limit_gb)
                     if row.data_limit_gb is not None

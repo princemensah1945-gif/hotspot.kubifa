@@ -39,7 +39,10 @@ from app.sessions.domain.repositories.session_repository import (
     SessionRepository,
     VoucherLookup,
 )
-from app.sessions.domain.services.usage import current_session_bytes
+from app.sessions.domain.services.usage import (
+    current_session_bytes,
+    usage_totals,
+)
 from app.shared.clock import utcnow
 
 _DEVICE_PAGE_LIMIT: Final = 500
@@ -567,10 +570,27 @@ def _data_used_bytes(
     The two sets are disjoint, so adding them can not double count a byte, and
     it works when the device is offline too (the live counters are then zero).
     """
-    closed_in = int((lookup.used_bytes_in if lookup else 0) or 0)
-    closed_out = int((lookup.used_bytes_out if lookup else 0) or 0)
-    open_in = int((lookup.open_bytes_in if lookup else 0) or 0)
-    open_out = int((lookup.open_bytes_out if lookup else 0) or 0)
+    if lookup is None:
+        return 0, 0
+    snapshot = lookup.usage_snapshot
+    if snapshot is not None:
+        live_by_mac: dict[str, tuple[int, int]] = {}
+        if draft.state in (ACTIVE, IDLE):
+            live_by_mac[draft.mac] = (
+                max(0, int(draft.bytes_in or 0)),
+                max(0, int(draft.bytes_out or 0)),
+            )
+        totals = usage_totals(
+            snapshot,
+            current_mac=draft.mac,
+            live_by_mac=live_by_mac,
+        )
+        return totals.bytes_in, totals.bytes_out
+    # Legacy fallback for lookups built without a canonical snapshot.
+    closed_in = int(lookup.used_bytes_in or 0)
+    closed_out = int(lookup.used_bytes_out or 0)
+    open_in = int(lookup.open_bytes_in or 0)
+    open_out = int(lookup.open_bytes_out or 0)
     live_in = 0
     live_out = 0
     if draft.state in (ACTIVE, IDLE):

@@ -30,18 +30,31 @@ from app.devices.infrastructure.persistence.sqlalchemy.device_repo import (
 )
 from app.finance.infrastructure.persistence.sqlalchemy.models import TransactionModel
 from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
+from app.sessions.application.usage.voucher_usage_service import (
+    VoucherUsageService,
+)
 from app.sessions.domain.entities.live_session import (
     ACTIVE as SESSION_ACTIVE,
 )
 from app.sessions.domain.entities.live_session import (
     IDLE as SESSION_IDLE,
 )
+from app.sessions.domain.entities.live_session import normalise_mac
 from app.sessions.domain.services.session_service import SessionService
+from app.sessions.domain.services.usage import (
+    UsageTotals,
+    latest_open_nas_ip,
+    usage_seconds,
+    usage_totals,
+)
 from app.sessions.infrastructure.network.mikrotik_session_adapter import (
     MikroTikSessionAdapterFactory,
 )
 from app.sessions.infrastructure.persistence.sqlalchemy.session_repo import (
     SqlAlchemySessionRepository,
+)
+from app.sessions.infrastructure.persistence.sqlalchemy.voucher_usage_repo import (
+    SqlAlchemyVoucherUsageRepository,
 )
 from app.shared.clock import utcnow
 from app.shared.persistence.base import session_scope
@@ -119,22 +132,45 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
             )
             checked = len(vouchers)
             for model in vouchers:
-                used_bytes, acct_nas_ip = _usage(session, model.hidden_username)
+                snapshot = _canonical_snapshot(session, model)
+                acct_nas_ip = (
+                    latest_open_nas_ip(snapshot)
+                    if snapshot is not None
+                    else None
+                )
                 live = live_reader.read(
                     branch_id=model.branch_id,
                     username=model.hidden_username,
                     mac_address=model.mac_address,
                     device_ip=acct_nas_ip,
                 )
+                live_mac = (
+                    normalise_mac(getattr(live, "mac_address", None))
+                    or normalise_mac(model.mac_address)
+                )
+                live_in, live_out = _live_byte_pair(live)
+                if snapshot is not None:
+                    live_by_mac: dict[str, tuple[int, int]] = {}
+                    if live.active:
+                        live_key = live_mac or "live"
+                        live_by_mac[live_key] = (live_in, live_out)
+                    totals = usage_totals(
+                        snapshot,
+                        current_mac=live_mac,
+                        live_by_mac=live_by_mac,
+                    )
+                elif live.active:
+                    totals = UsageTotals(
+                        bytes_in=live_in,
+                        bytes_out=live_out,
+                    )
+                else:
+                    totals = UsageTotals()
+                used_bytes = totals.bytes_used
                 # Live router counters are authoritative for the active session;
                 # radacct is only the fallback when the router is unreachable.
                 # Completed sessions + current live counters (never double
                 # counted) so interim lag can not undercount the FUP trigger.
-                if live.active:
-                    completed = _accounted_completed_bytes(
-                        session, model.hidden_username
-                    )
-                    used_bytes = max(used_bytes, completed + live.total_bytes)
                 # Do not target a stale/previous NAS when the live router says
                 # this user has no active session.
                 if live.reachable and not live.active:
@@ -291,37 +327,69 @@ def _report_coa_failure(
         logger.warning("Could not queue FUP CoA retry", exc_info=True)
 
 
-def _usage(session: Session, username: str) -> tuple[int, str | None]:
-    total = session.execute(
-        text(
-            """
-            SELECT COALESCE(
-                       SUM(COALESCE(acctinputoctets, 0)
-                           + COALESCE(acctoutputoctets, 0)),
-                       0
-                   ) AS used_bytes
-              FROM radacct
-             WHERE username = :username
-            """
-        ),
-        {"username": username},
-    ).scalar_one()
-    # Only the currently-open session's NAS is relevant; never pick an old
-    # session's nasipaddress with MAX().
-    nas_ip = session.execute(
-        text(
-            """
-            SELECT nasipaddress
-              FROM radacct
-             WHERE username = :username
-               AND acctstoptime IS NULL
-             ORDER BY acctstarttime DESC, radacctid DESC
-             LIMIT 1
-            """
-        ),
-        {"username": username},
-    ).scalar_one_or_none()
-    return int(total or 0), str(nas_ip) if nas_ip else None
+def _canonical_snapshot(
+    session: Session, model: VoucherModel
+):
+    """Canonical identity resolution + one radacct read for a voucher."""
+    if model.id is None:
+        return None
+    service = VoucherUsageService(
+        SqlAlchemyVoucherUsageRepository(session=session)
+    )
+    return service.snapshot(int(model.id))
+
+
+def _live_byte_pair(live: Any) -> tuple[int, int]:
+    """Router's current-session (bytes-in, bytes-out) counters."""
+    if hasattr(live, "bytes_in") or hasattr(live, "bytes_out"):
+        return (
+            max(0, int(getattr(live, "bytes_in", 0) or 0)),
+            max(0, int(getattr(live, "bytes_out", 0) or 0)),
+        )
+    total = max(0, int(getattr(live, "total_bytes", 0) or 0))
+    return 0, total
+
+
+def _live_map_from_lives(lives: list[Any]) -> dict[str, tuple[int, int]]:
+    """Map each active router session's MAC to its current byte counters."""
+    live_by_mac: dict[str, tuple[int, int]] = {}
+    for live in lives or []:
+        mac = normalise_mac(
+            getattr(live, "mac", None)
+            or getattr(live, "mac_address", None)
+        )
+        if not mac:
+            continue
+        live_by_mac[mac] = _live_byte_pair(live)
+    return live_by_mac
+
+
+def _canonical_usage(
+    session: Session,
+    model: VoucherModel,
+    lives: list[Any] | None = None,
+) -> tuple[UsageTotals, Any]:
+    """Voucher usage identical to admin Live Sessions and customer /status."""
+    snapshot = _canonical_snapshot(session, model)
+    if snapshot is None:
+        return UsageTotals(), None
+    live_by_mac = _live_map_from_lives(lives or [])
+    if len(live_by_mac) == 1:
+        focus_mac = next(iter(live_by_mac))
+        totals = usage_totals(
+            snapshot,
+            current_mac=focus_mac,
+            live_by_mac=live_by_mac,
+        )
+    elif live_by_mac:
+        totals = usage_totals(
+            snapshot,
+            current_mac=None,
+            live_by_mac=live_by_mac,
+        )
+    else:
+        totals = usage_totals(snapshot, current_mac=None)
+    return totals, snapshot
 
 
 def _update_radius_rate(
@@ -907,9 +975,10 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                     continue
 
                 if lives:
-                    used_bytes = _authoritative_live_bytes(
-                        session, username, lives
+                    usage_totals_for_voucher, _ = _canonical_usage(
+                        session, model, lives
                     )
+                    used_bytes = usage_totals_for_voucher.bytes_used
                     remaining_values = [
                         live.remaining_seconds
                         for live in lives
@@ -985,8 +1054,11 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 if model.id in handled:
                     continue
                 username = model.radius_username or model.hidden_username
-                used = _accounted_seconds(session, username)
-                used_bytes = _accounted_bytes(session, username)
+                usage_totals_for_voucher, snapshot = _canonical_usage(
+                    session, model, []
+                )
+                used = usage_seconds(snapshot) if snapshot is not None else 0
+                used_bytes = usage_totals_for_voucher.bytes_used
                 remaining = _remaining_seconds_for(model, used, now)
                 data_exhausted = _data_exhausted(model, used_bytes)
                 if model.plan_type == "FREE_TRIAL" and not data_exhausted:
@@ -1111,9 +1183,10 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
                 lives = _voucher_live_sessions(
                     model.code, username, live_by_code, live_by_username
                 )
-                used_bytes = _authoritative_live_bytes(
-                    session, username, lives
+                usage_totals_for_voucher, _ = _canonical_usage(
+                    session, model, lives
                 )
+                used_bytes = usage_totals_for_voucher.bytes_used
                 cap_bytes = _cap_bytes_for(model)
                 if cap_bytes is None:
                     continue
@@ -1224,52 +1297,6 @@ def _voucher_live_sessions(
             seen.add(key)
             merged.append(live)
     return merged
-
-
-def _live_current_bytes(live: Any) -> int:
-    """Bytes of the *current* connection from router counters."""
-    if hasattr(live, "bytes_in") or hasattr(live, "bytes_out"):
-        return max(0, int(getattr(live, "bytes_in", 0) or 0)) + max(
-            0, int(getattr(live, "bytes_out", 0) or 0)
-        )
-    return max(0, int(getattr(live, "total_bytes_in", 0) or 0)) + max(
-        0, int(getattr(live, "total_bytes_out", 0) or 0)
-    )
-
-
-def _accounted_completed_bytes(session: Session, username: str) -> int:
-    """Completed (stopped) radacct sessions only - disjoint from live counters."""
-    value = session.execute(
-        text(
-            """
-            SELECT COALESCE(
-                       SUM(COALESCE(acctinputoctets, 0)
-                           + COALESCE(acctoutputoctets, 0)),
-                       0
-                   )
-              FROM radacct
-             WHERE username = :username
-               AND acctstoptime IS NOT NULL
-            """
-        ),
-        {"username": username},
-    ).scalar_one()
-    return max(0, int(value or 0))
-
-
-def _authoritative_live_bytes(
-    session: Session, username: str, lives: list[Any]
-) -> int:
-    """Same source of truth as the UI, plus a never-undercount DB floor.
-
-    completed radacct + current live router counters (disjoint sets, no double
-    counting), taking the maximum against all radacct rows so accounting lag
-    can never make enforcement undercount an active session.
-    """
-    completed = _accounted_completed_bytes(session, username)
-    live_current = sum(_live_current_bytes(live) for live in lives)
-    db_total = _accounted_bytes(session, username)
-    return max(completed + live_current, db_total)
 
 
 def _cap_bytes_for(model: VoucherModel) -> int | None:
@@ -1712,38 +1739,6 @@ def _sync_radius_data_cap(
                 value=attr_value,
             )
         )
-
-
-def _accounted_seconds(session: Session, username: str) -> int:
-    value = session.execute(
-        text(
-            """
-            SELECT COALESCE(SUM(acctsessiontime), 0)
-              FROM radacct
-             WHERE username = :username
-            """
-        ),
-        {"username": username},
-    ).scalar_one()
-    return max(0, int(value or 0))
-
-
-def _accounted_bytes(session: Session, username: str) -> int:
-    value = session.execute(
-        text(
-            """
-            SELECT COALESCE(
-                       SUM(COALESCE(acctinputoctets, 0)
-                           + COALESCE(acctoutputoctets, 0)),
-                       0
-                   )
-              FROM radacct
-             WHERE username = :username
-            """
-        ),
-        {"username": username},
-    ).scalar_one()
-    return max(0, int(value or 0))
 
 
 def _data_exhausted(model: VoucherModel, used_bytes: int) -> bool:

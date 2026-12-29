@@ -17,6 +17,10 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.sessions.domain.services.usage import usage_seconds, usage_totals
+from app.sessions.infrastructure.persistence.sqlalchemy.voucher_usage_repo import (
+    SqlAlchemyVoucherUsageRepository,
+)
 from app.shared.clock import utcnow
 from app.shared.crypto import get_secret_box
 from app.vouchers.domain.entities.voucher import BillingCycle, Voucher, VoucherStatus
@@ -171,54 +175,54 @@ class SqlAlchemyVoucherRepository:
 
         return batch, vouchers
 
-    def used_session_seconds(self, username: str) -> int:
-        """Total accounted session seconds for a RADIUS username."""
-        value = self._session.execute(
+    def _usage_snapshot_for_username(self, username: str):
+        """Resolve any voucher username form, then read its canonical usage."""
+        if not username:
+            return None
+        voucher_id = self._session.execute(
             text(
                 """
-                SELECT COALESCE(SUM(acctsessiontime), 0)
-                  FROM radacct
-                 WHERE username = :username
+                SELECT id
+                  FROM vouchers
+                 WHERE hidden_username = :username
+                    OR radius_username = :username
+                    OR code = :username
+                 ORDER BY id DESC
+                 LIMIT 1
                 """
             ),
             {"username": username},
-        ).scalar_one()
-        return max(0, int(value or 0))
+        ).scalar_one_or_none()
+        if voucher_id is None:
+            return None
+        return SqlAlchemyVoucherUsageRepository(session=self._session).read(
+            int(voucher_id)
+        )
+
+    def used_session_seconds(self, username: str) -> int:
+        """Total accounted session seconds for a RADIUS username/alias."""
+        snapshot = self._usage_snapshot_for_username(username)
+        return usage_seconds(snapshot) if snapshot is not None else 0
 
     def used_data_bytes(self, username: str) -> int:
-        """Total accounted bytes (in + out) for a RADIUS username."""
-        value = self._session.execute(
-            text(
-                """
-                SELECT COALESCE(
-                           SUM(COALESCE(acctinputoctets, 0)
-                               + COALESCE(acctoutputoctets, 0)),
-                           0
-                       )
-                  FROM radacct
-                 WHERE username = :username
-                """
-            ),
-            {"username": username},
-        ).scalar_one()
-        return max(0, int(value or 0))
+        """Total accounted bytes (in + out) for a RADIUS username/alias."""
+        snapshot = self._usage_snapshot_for_username(username)
+        if snapshot is None:
+            return 0
+        return usage_totals(snapshot, current_mac=None).bytes_used
 
     def active_session_nas_ips(self, username: str) -> list[str]:
-        """Current open-session NAS IPs for a RADIUS username (fallback NAS lookup)."""
-        rows = self._session.execute(
-            text(
-                """
-                SELECT DISTINCT nasipaddress
-                  FROM radacct
-                 WHERE username = :username
-                   AND acctstoptime IS NULL
-                   AND nasipaddress IS NOT NULL
-                   AND nasipaddress <> ''
-                """
-            ),
-            {"username": username},
-        ).scalars().all()
-        return [str(value) for value in rows if value]
+        """Current open-session NAS IPs for a RADIUS username/alias."""
+        snapshot = self._usage_snapshot_for_username(username)
+        if snapshot is None:
+            return []
+        return sorted(
+            {
+                row.nas_ip
+                for row in snapshot.open_by_mac.values()
+                if row.nas_ip
+            }
+        )
 
     def mark_used(
         self,

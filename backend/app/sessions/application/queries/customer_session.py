@@ -14,7 +14,17 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Protocol
 
-from app.sessions.domain.services.usage import total_usage_bytes
+from app.sessions.domain.entities.voucher_usage import (
+    ClosedUsage,
+    OpenUsage,
+    VoucherUsageSnapshot,
+)
+from app.sessions.domain.services.usage import (
+    canonical_usage_mac,
+    merge_open_usage,
+    split_open_usage,
+    usage_totals,
+)
 from app.shared.clock import utcnow
 from app.shared.units import GIGABYTE_BYTES
 
@@ -159,22 +169,24 @@ class GetCustomerSessionHandler:
         live_active = bool(live_state.get("active"))
         live_reachable = bool(live_state.get("reachable"))
 
-        acct = row.get("acct") or {}
-        open_rows = row.get("open_acct") or []
+        snapshot = _snapshot_for_row(row)
+        open_totals = merge_open_usage(snapshot.open_by_mac.values())
+        current_open, other_open = split_open_usage(snapshot, live_mac)
         allowance = _allowance_seconds(row["billing_cycle"], row["duration"])
         live_uptime = int(live_state.get("uptime_seconds") or 0)
-        acct_used = int(acct.get("acctsessiontime") or 0)
-        # Open radacct rows: the row for the live MAC (or one without a
-        # Calling-Station-Id) belongs to the current connection; open rows for
-        # other MACs are separate devices on the same voucher.
-        open_live, open_other = _split_open_totals(open_rows, live_mac)
-        open_totals = _open_accounting_totals(open_rows)
+        closed_seconds = max(0, int(snapshot.closed.seconds or 0))
         if live_active:
-            used = acct_used + live_uptime + open_other.used_seconds
+            used = (
+                closed_seconds
+                + live_uptime
+                + max(0, int(other_open.seconds or 0))
+            )
         else:
-            used = acct_used + open_totals.used_seconds
+            used = closed_seconds + max(0, int(open_totals.seconds or 0))
         if used <= 0:
-            used = _fallback_used_seconds(row, acct, open_totals, now)
+            used = _fallback_used_seconds(
+                row, snapshot, open_totals, now
+            )
 
         expires_at = trial_expires if trial and trial_expires is not None else row.get("expires_at")
         # One remaining clock: whichever limit is reached first ends the session.
@@ -189,19 +201,19 @@ class GetCustomerSessionHandler:
 
         live_bytes_in = int(live_state.get("bytes_in") or 0) if live_active else 0
         live_bytes_out = int(live_state.get("bytes_out") or 0) if live_active else 0
-        # Same formula the admin Live Sessions table uses: completed RADIUS
-        # accounting + the current connection's max(router counters, open
-        # interim row) + any other device's open accounting.
-        bytes_in, bytes_out = total_usage_bytes(
-            closed_in=int(acct.get("acctinputoctets") or 0),
-            closed_out=int(acct.get("acctoutputoctets") or 0),
-            open_in=open_live.bytes_in,
-            open_out=open_live.bytes_out,
-            live_in=live_bytes_in,
-            live_out=live_bytes_out,
-            other_open_in=open_other.bytes_in,
-            other_open_out=open_other.bytes_out,
+        # Canonical formula shared with admin Live Sessions and voucher
+        # enforcement: completed RADIUS accounting + current connection's
+        # max(router counters, open interim row) + other devices' open rows.
+        live_by_mac: dict[str, tuple[int, int]] = {}
+        live_key = canonical_usage_mac(live_mac)
+        if live_active and live_key:
+            live_by_mac[live_key] = (live_bytes_in, live_bytes_out)
+        totals = usage_totals(
+            snapshot,
+            current_mac=live_mac,
+            live_by_mac=live_by_mac,
         )
+        bytes_in, bytes_out = totals.bytes_in, totals.bytes_out
         data_limit_gb = _positive_gb(row.get("data_limit_gb"))
         cap_bytes = _gb_limit_bytes(data_limit_gb)
         used_bytes = max(0, bytes_in) + max(0, bytes_out)
@@ -243,7 +255,9 @@ class GetCustomerSessionHandler:
         client_ip = (
             live_state.get("address")
             if live_active
-            else open_totals.client_ip or acct.get("framedipaddress")
+            else current_open.client_ip
+            or open_totals.client_ip
+            or snapshot.closed.client_ip
         )
         return CustomerSessionDTO(
             status=status,
@@ -254,7 +268,7 @@ class GetCustomerSessionHandler:
             billing=_billing_label(row["billing_cycle"], row["duration"]),
             max_devices=row.get("max_devices"),
             started_at=row.get("used_at")
-            or acct.get("acctstarttime")
+            or snapshot.closed.started_at
             or open_totals.started_at,
             expires_at=expires_at,
             used_seconds=max(0, used),
@@ -312,24 +326,64 @@ def _allowance_seconds(billing_cycle: str, duration: int) -> int:
     return int(duration) * unit
 
 
-@dataclass(frozen=True, slots=True)
-class _OpenAccountingTotals:
-    used_seconds: int = 0
-    bytes_in: int = 0
-    bytes_out: int = 0
-    started_at: datetime | None = None
-    latest_at: datetime | None = None
-    client_ip: str | None = None
+def _snapshot_for_row(row: dict[str, Any]) -> VoucherUsageSnapshot:
+    """Use the canonical snapshot; fall back to legacy acct/open keys."""
+    snapshot = row.get("usage")
+    if isinstance(snapshot, VoucherUsageSnapshot):
+        return snapshot
+    return _legacy_snapshot(row)
+
+
+def _legacy_snapshot(row: dict[str, Any]) -> VoucherUsageSnapshot:
+    acct = row.get("acct") or {}
+    closed = ClosedUsage(
+        bytes_in=int(acct.get("acctinputoctets") or 0),
+        bytes_out=int(acct.get("acctoutputoctets") or 0),
+        seconds=int(acct.get("acctsessiontime") or 0),
+        started_at=_as_datetime(acct.get("acctstarttime")),
+        stopped_at=_as_datetime(acct.get("acctstoptime")),
+        client_ip=str(acct.get("framedipaddress") or "").strip() or None,
+    )
+    grouped: dict[str, list[OpenUsage]] = {}
+    for raw in row.get("open_acct") or []:
+        if not isinstance(raw, dict):
+            continue
+        mac = canonical_usage_mac(raw.get("callingstationid"))
+        row_started = _as_datetime(raw.get("acctstarttime"))
+        row_latest = _as_datetime(raw.get("acctupdatetime")) or row_started
+        grouped.setdefault(mac, []).append(
+            OpenUsage(
+                mac=mac,
+                bytes_in=int(raw.get("acctinputoctets") or 0),
+                bytes_out=int(raw.get("acctoutputoctets") or 0),
+                seconds=int(raw.get("acctsessiontime") or 0),
+                started_at=row_started,
+                latest_at=row_latest,
+                client_ip=(
+                    str(raw.get("framedipaddress") or "").strip() or None
+                ),
+                nas_ip=(
+                    str(raw.get("nasipaddress") or "").strip() or None
+                ),
+            )
+        )
+    return VoucherUsageSnapshot(
+        closed=closed,
+        open_by_mac={
+            mac: merge_open_usage(items)
+            for mac, items in grouped.items()
+        },
+    )
 
 
 def _fallback_used_seconds(
     row: dict[str, Any],
-    acct: dict[str, Any],
-    open_totals: _OpenAccountingTotals,
+    snapshot: VoucherUsageSnapshot,
+    open_totals: OpenUsage,
     now: datetime,
 ) -> int:
     start = (
-        acct.get("acctstarttime")
+        snapshot.closed.started_at
         or open_totals.started_at
         or row.get("used_at")
     )
@@ -337,71 +391,6 @@ def _fallback_used_seconds(
     if start is None:
         return 0
     return max(0, int((now - _naive_utc(start)).total_seconds()))
-
-
-def _split_open_totals(
-    rows: list[dict[str, Any]], live_mac: str | None
-) -> tuple[_OpenAccountingTotals, _OpenAccountingTotals]:
-    """Split open accounting into current-connection and other-device rows."""
-    wanted = _normalise_mac(live_mac) if live_mac else ""
-    live_rows: list[dict[str, Any]] = []
-    other_rows: list[dict[str, Any]] = []
-    for row in rows:
-        row_mac = _normalise_mac(row.get("callingstationid"))
-        if wanted and row_mac and row_mac != wanted:
-            other_rows.append(row)
-        else:
-            # Matching MAC, or empty Calling-Station-Id (cannot be proven to
-            # be another device => belongs to the current connection).
-            live_rows.append(row)
-    return (
-        _open_accounting_totals(live_rows),
-        _open_accounting_totals(other_rows),
-    )
-
-
-def _open_accounting_totals(
-    rows: list[dict[str, Any]], *, exclude_mac: str | None = None
-) -> _OpenAccountingTotals:
-    """Sum open radacct rows, optionally excluding the live session's MAC."""
-    wanted_exclude = _normalise_mac(exclude_mac) if exclude_mac else None
-    used = 0
-    bytes_in = 0
-    bytes_out = 0
-    started_at: datetime | None = None
-    latest_at: datetime | None = None
-    client_ip: str | None = None
-    for row in rows:
-        row_mac = _normalise_mac(row.get("callingstationid"))
-        if wanted_exclude and (not row_mac or row_mac == wanted_exclude):
-            # Empty callingstationid cannot be proven to be a *different*
-            # device, so exclude it with the live MAC rather than double count.
-            continue
-        used += int(row.get("acctsessiontime") or 0)
-        bytes_in += int(row.get("acctinputoctets") or 0)
-        bytes_out += int(row.get("acctoutputoctets") or 0)
-        row_started = _as_datetime(row.get("acctstarttime"))
-        if row_started is not None and (
-            started_at is None or _naive_utc(row_started) < _naive_utc(started_at)
-        ):
-            started_at = row_started
-        row_latest = _as_datetime(row.get("acctupdatetime")) or row_started
-        if row_latest is not None and (
-            latest_at is None or _naive_utc(row_latest) > _naive_utc(latest_at)
-        ):
-            latest_at = row_latest
-        if client_ip is None:
-            candidate = str(row.get("framedipaddress") or "").strip()
-            if candidate:
-                client_ip = candidate
-    return _OpenAccountingTotals(
-        used_seconds=used,
-        bytes_in=bytes_in,
-        bytes_out=bytes_out,
-        started_at=started_at,
-        latest_at=latest_at,
-        client_ip=client_ip,
-    )
 
 
 def _as_datetime(value: Any) -> datetime | None:
