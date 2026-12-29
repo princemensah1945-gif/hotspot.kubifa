@@ -260,6 +260,8 @@ def get_switch_voucher_handler(
         adapter_factory=adapters,
         branches=branches,
         cooldown_seconds=settings.voucher_switch_cooldown_seconds,
+        max_secret_attempts=settings.switch_secret_max_attempts,
+        secret_lock_seconds=settings.switch_secret_lock_seconds,
     )
 
 
@@ -555,6 +557,7 @@ class SwitchVoucherRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     voucher_code: str = Field(min_length=1, max_length=64)
+    switch_secret: str = Field(min_length=1, max_length=32)
     portal_token: str = Field(min_length=16, max_length=512)
 
 
@@ -1360,6 +1363,7 @@ def switch_voucher_session(
                 voucher_code=payload.voucher_code,
                 branch_id=context_branch_id,
                 mac_address=mac.value,
+                switch_secret=payload.switch_secret,
             )
         )
     except VoucherError as error:

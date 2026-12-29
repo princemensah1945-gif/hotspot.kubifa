@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     voucher_purge_max_batches: int = Field(default=50)
     # 0 = VOID vouchers are kept forever (default).
     voucher_void_retention_days: int = Field(default=0)
+    # Schedules / task run logs: nightly `schedules.purge_task_run_logs`
+    # deletes rows older than this many days (0 disables). A STARTED run with
+    # no completion after `task_run_stale_seconds` is treated as stale.
+    task_run_log_retention_days: int = Field(default=90)
+    task_run_stale_seconds: int = Field(default=600)
 
     # -------------------------------------------------- devices / portal ----
     # Walled-garden target the router redirects hotspot clients to.
@@ -230,6 +235,9 @@ class Settings(BaseSettings):
     public_redeem_cooldown_seconds: int = Field(default=300)
     # Minimum delay between explicit device switches for the same voucher.
     voucher_switch_cooldown_seconds: int = Field(default=300)
+    # Per-voucher switch-secret brute-force protection.
+    switch_secret_max_attempts: int = Field(default=5)
+    switch_secret_lock_seconds: int = Field(default=900)
 
     # ------------------------------------------------------- ExpressPay -----
     expresspay_base_url: str = Field(default="https://expresspaygh.com/api")

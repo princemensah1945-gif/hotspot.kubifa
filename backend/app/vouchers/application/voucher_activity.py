@@ -25,6 +25,8 @@ from app.vouchers.domain.entities.voucher_transaction import (
     REASON_SWITCH_CONFLICT,
     REASON_SWITCH_COOLDOWN,
     REASON_SWITCH_REQUIRED,
+    REASON_SWITCH_SECRET_INVALID,
+    REASON_SWITCH_SECRET_LOCKED,
     REASON_TRIAL_CLAIMED,
     REASON_TRIAL_NOT_SWITCHABLE,
     REASON_VOID,
@@ -45,6 +47,9 @@ from app.vouchers.domain.exceptions import (
     VoucherSwitchConflict,
     VoucherSwitchCooldown,
     VoucherSwitchRequired,
+    VoucherSwitchSecretInvalid,
+    VoucherSwitchSecretLocked,
+    VoucherSwitchSecretRequired,
     VoucherTrialNotSwitchable,
     VoucherVoided,
 )
@@ -61,6 +66,10 @@ def failure_reason(error: Exception) -> str:
         return REASON_EXPIRED
     if isinstance(error, VoucherSwitchRequired):
         return REASON_SWITCH_REQUIRED
+    if isinstance(error, VoucherSwitchSecretLocked):
+        return REASON_SWITCH_SECRET_LOCKED
+    if isinstance(error, (VoucherSwitchSecretRequired, VoucherSwitchSecretInvalid)):
+        return REASON_SWITCH_SECRET_INVALID
     if isinstance(error, VoucherSwitchCooldown):
         return REASON_SWITCH_COOLDOWN
     if isinstance(error, VoucherDeviceNotVerified):

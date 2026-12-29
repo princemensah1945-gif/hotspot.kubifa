@@ -180,7 +180,7 @@ export function RadiusPage() {
         </p>
       </header>
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <RadiusTable
           configs={filteredConfigs}
           isLoading={isLoading}

@@ -20,6 +20,8 @@ export interface ModelBaseProps {
   notice?: ReactNode
   /** Extra classes appended to the dialog panel. */
   panelClassName?: string
+  /** `dark` renders the glass panel over the portal background. */
+  variant?: 'light' | 'dark'
   children: ReactNode
 }
 
@@ -32,6 +34,7 @@ export function ModelBase({
   isBusy = false,
   notice,
   panelClassName = 'max-w-2xl',
+  variant = 'light',
   children,
 }: ModelBaseProps) {
   useEffect(() => {
@@ -45,6 +48,20 @@ export function ModelBase({
 
   if (!open) return null
 
+  const isDark = variant === 'dark'
+  const panelClass = isDark
+    ? `max-h-[70vh] w-full overflow-y-auto rounded-2xl p-5 text-white shadow-panel md:p-7 ${styles.bg.darkBlur}`
+    : styles.modal.panel
+  const titleClass = isDark
+    ? 'm-0 font-display text-xl font-bold text-white md:text-2xl'
+    : styles.modal.title
+  const descriptionClass = isDark
+    ? 'm-0 mt-1 text-base text-white/70'
+    : styles.modal.description
+  const closeClass = isDark
+    ? 'grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/15 text-white/70 transition hover:border-white hover:text-white disabled:opacity-50'
+    : styles.modal.close
+
   return (
     <div
       className={styles.modal.overlay}
@@ -56,15 +73,15 @@ export function ModelBase({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`${styles.modal.panel} ${panelClassName}`}
+        className={`${panelClass} ${panelClassName}`}
       >
         <header className={styles.modal.header}>
           <div>
-            <h2 id={titleId} className={styles.modal.title}>
+            <h2 id={titleId} className={titleClass}>
               {title}
             </h2>
             {description ? (
-              <p className={styles.modal.description}>{description}</p>
+              <p className={descriptionClass}>{description}</p>
             ) : null}
           </div>
           <button
@@ -72,7 +89,7 @@ export function ModelBase({
             onClick={onClose}
             disabled={isBusy}
             aria-label="Close dialog"
-            className={styles.modal.close}
+            className={closeClass}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

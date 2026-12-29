@@ -40,11 +40,11 @@ const SEVERITY_TEXT: Record<string, string> = {
 
 const BANNER_TONES = {
   success:
-    'border-[color-mix(in_srgb,var(--success)_16%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,white)] text-[color-mix(in_srgb,var(--success)_85%,black)]',
+    'bg-[color-mix(in_srgb,var(--success)_10%,white)] text-[color-mix(in_srgb,var(--success)_85%,black)]',
   warning:
-    'border-[color-mix(in_srgb,var(--pending)_10%,transparent)] bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
+    'bg-[color-mix(in_srgb,var(--pending)_10%,white)] text-[color-mix(in_srgb,var(--pending)_85%,black)]',
   danger:
-    'border-[color-mix(in_srgb,var(--danger)_12%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,white)] text-[color-mix(in_srgb,var(--danger)_85%,black)]',
+    'bg-[color-mix(in_srgb,var(--danger)_10%,white)] text-[color-mix(in_srgb,var(--danger)_85%,black)]',
 } as const
 
 function money(value: number): string {
@@ -286,7 +286,7 @@ export function DashboardPage() {
       ) : null}
 
       <div
-        className={`flex items-start gap-3 rounded-2xl border px-5 py-4 ${BANNER_TONES[bannerTone]}`}
+        className={`flex items-start gap-3 rounded-[8px] px-5 py-4 ${BANNER_TONES[bannerTone]}`}
       >
         <p className="m-0 text-sm font-medium">
           {summary?.banner_alert ??

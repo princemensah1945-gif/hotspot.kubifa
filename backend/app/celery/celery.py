@@ -21,6 +21,7 @@ from celery import Celery
 from celery.schedules import crontab
 
 from app.core.config import get_settings
+from app.schedules.infrastructure.celery_signals import register_task_run_signals
 
 settings = get_settings()
 
@@ -58,6 +59,7 @@ celery.conf.update(
         "app.alerts.infrastructure.background_tasks.html_match_task",
         "app.finance.infrastructure.tasks",
         "app.radius.infrastructure.tasks",
+        "app.schedules.infrastructure.tasks",
         "app.vouchers.infrastructure.tasks",
         "app.vpn.infrastructure.tasks",
     ),
@@ -130,8 +132,17 @@ celery.conf.update(
             "task": "vouchers.enforce_data_caps",
             "schedule": float(settings.data_cap_watch_interval_seconds),
         },
+        # Trim durable task-run history (and mark stale STARTED rows failed)
+        # once a day at 00:05 UTC.
+        "purge-task-run-logs": {
+            "task": "schedules.purge_task_run_logs",
+            "schedule": crontab(hour=0, minute=5),
+        },
     },
 )
+
+# Persist sanitized STARTED/SUCCESS/FAILURE task-run history for every task.
+register_task_run_signals()
 
 
 @celery.task(name="dioresaconnect.ping", bind=True)

@@ -198,7 +198,7 @@ export function WirelessTab({ deviceId }: WirelessTabProps) {
   ]
 
   return (
-    <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+    <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
       <Table
         columns={columns}
         rows={visible}

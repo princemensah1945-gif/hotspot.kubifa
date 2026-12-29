@@ -310,6 +310,11 @@ CREATE TABLE IF NOT EXISTS vouchers (
   voided_at           DATETIME    DEFAULT NULL,
   expires_at          DATETIME    DEFAULT NULL,
   last_switched_at    DATETIME    DEFAULT NULL,
+  switch_secret       VARCHAR(16) NOT NULL DEFAULT '',
+  switch_secret_enc   VARCHAR(512) DEFAULT NULL,
+  switch_secret_regenerated_at DATETIME DEFAULT NULL,
+  switch_failed_attempts INT NOT NULL DEFAULT 0,
+  switch_locked_until DATETIME    DEFAULT NULL,
   billing_cycle       VARCHAR(8)  NOT NULL,
   duration            INT         NOT NULL,
   upload_speed_mbps   DECIMAL(10,2) NOT NULL,
@@ -509,7 +514,8 @@ SELECT TABLE_NAME       AS hotspot_table,
    AND TABLE_NAME IN ('admin_users','transactions','branches','devices','radius_configs',
                       'hotspot_templates','vpn_peers','plans','voucher_batches',
                       'vouchers','voucher_device_bindings','alerts',
-                      'voucher_transactions','trial_claims','infrastructure_devices')
+                       'voucher_transactions','trial_claims','infrastructure_devices',
+                       'task_run_logs')
  ORDER BY TABLE_NAME;
 
 SELECT k.TABLE_NAME            AS child_table,
@@ -602,6 +608,35 @@ CREATE TABLE IF NOT EXISTS trial_phone_otps (
   created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_trial_otp_lookup (phone, plan_id, branch_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ---------------------------------------------------------------------
+-- task_run_logs - durable, sanitized Celery execution history
+--
+-- Written by Celery task signals for the read-only Schedules & Logs page.
+-- Never store raw task args/kwargs or raw tracebacks: summary_json holds
+-- aggregate counts only, and error_message is sanitized + capped in code.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS task_run_logs (
+  id                   BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_name            VARCHAR(128) NOT NULL,
+  task_id              VARCHAR(128) NOT NULL,
+  queue                VARCHAR(64) DEFAULT NULL,
+  status               ENUM('STARTED','SUCCESS','FAILURE') NOT NULL,
+  started_at           DATETIME NOT NULL,
+  finished_at          DATETIME DEFAULT NULL,
+  duration_ms          INT DEFAULT NULL,
+  summary_json         JSON DEFAULT NULL,
+  error_type           VARCHAR(128) DEFAULT NULL,
+  error_message        TEXT DEFAULT NULL,
+  triggered_by         VARCHAR(32) NOT NULL DEFAULT 'beat',
+  triggered_by_admin_id BIGINT DEFAULT NULL,
+  created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_task_run_logs_task_id (task_id),
+  KEY ix_task_run_logs_started_at (started_at),
+  KEY ix_task_run_logs_task_name_started_at (task_name, started_at),
+  KEY ix_task_run_logs_status_started_at (status, started_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SELECT '02-hotspot.kubifa-extension.sql: trial and fair-share schema ready' AS event;

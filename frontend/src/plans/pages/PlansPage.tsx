@@ -155,7 +155,7 @@ export function PlansPage() {
 
       <PlanStats summary={summary} activeBranches={branches.length} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <PlanTable
           plans={plans}
           branchName={branchName}

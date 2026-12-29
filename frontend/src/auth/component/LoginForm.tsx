@@ -4,6 +4,12 @@ import { Eye, EyeOff } from 'lucide-react'
 import { useLoginForm } from '@/auth/hook/useLoginForm'
 import { styles } from '@/core/global_theme/styles'
 
+const DARK_INPUT =
+  'min-w-0 flex-1 rounded-xl border-0 bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none block w-full'
+
+const DARK_BUTTON =
+  'inline-flex items-center justify-center rounded-xl px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white disabled:cursor-not-allowed disabled:opacity-50'
+
 export function LoginForm() {
   const form = useLoginForm()
   const [showPassword, setShowPassword] = useState(false)
@@ -12,7 +18,7 @@ export function LoginForm() {
   return (
     <form className="grid gap-4 bg-transparent " onSubmit={form.submit} noValidate >
       <div className="grid gap-1.5">
-        <label className={styles.form.label} htmlFor="login-identifier">
+        <label className={`!text-white/75 ${styles.form.label}`} htmlFor="login-identifier">
           Email or phone
         </label>
         <input
@@ -21,7 +27,7 @@ export function LoginForm() {
           type="text"
           autoComplete="username"
           autoFocus
-          className={`${styles.form.input} block w-full !bg-transparent backdrop-blur-md`}
+          className={DARK_INPUT}
           value={form.identifier}
           onChange={(event) => form.setIdentifier(event.target.value)}
           aria-invalid={Boolean(form.fieldErrors.identifier)}
@@ -36,7 +42,7 @@ export function LoginForm() {
       </div>
 
       <div className="grid gap-1.5">
-        <label className={styles.form.label} htmlFor="login-password">
+        <label className={`!text-white/75 ${styles.form.label}`} htmlFor="login-password">
           Password
         </label>
         <div className="relative">
@@ -45,7 +51,7 @@ export function LoginForm() {
             name="password"
             type={showPassword ? 'text' : 'password'}
             autoComplete="current-password"
-            className={`${styles.form.input} block w-full pr-11 !bg-transparent backdrop-blur-md`}
+            className={`${DARK_INPUT} pr-11`}
             value={form.password}
             onChange={(event) => form.setPassword(event.target.value)}
             aria-invalid={Boolean(form.fieldErrors.password)}
@@ -59,7 +65,7 @@ export function LoginForm() {
             aria-label={showPassword ? 'Hide password' : 'Show password'}
             aria-pressed={showPassword}
             title={showPassword ? 'Hide password' : 'Show password'}
-            className="absolute inset-y-0 right-0 grid w-11 place-items-center text-[var(--muted)] transition hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-70"
+            className="absolute inset-y-0 right-0 grid w-11 place-items-center text-white/60 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-70"
           >
             {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
           </button>
@@ -82,7 +88,7 @@ export function LoginForm() {
 
       <button
         type="submit"
-        className={`mt-1 w-full ${styles.button.primary}`}
+        className={`mt-1 w-full ${DARK_BUTTON} ${styles.bg.glass}`}
         disabled={isLocked}
       >
         {form.isSubmitting

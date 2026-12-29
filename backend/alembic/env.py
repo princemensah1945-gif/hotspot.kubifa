@@ -32,6 +32,9 @@ from app.plans.infrastructure.persistence.sqlalchemy import (
 from app.radius.infrastructure.persistence.sqlalchemy import ( 
     models as radius_models,
 )
+from app.schedules.infrastructure.persistence.sqlalchemy import ( 
+    models as schedule_models,
+)
 from app.shared.persistence.base import Base
 from app.templates.infrastructure.persistence.sqlalchemy import (  
     models as template_models,

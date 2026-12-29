@@ -126,6 +126,11 @@ export function PlanPurchaseModal({
     }
   }
 
+  const darkPanelButton =
+    'inline-flex w-full items-center justify-center rounded-xl px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white disabled:cursor-not-allowed disabled:opacity-50'
+  const darkInput =
+    'min-w-0 flex-1 rounded-xl border-0 bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none'
+
   if (claimedVoucherCode) {
     return (
       <ModelBase
@@ -136,16 +141,17 @@ export function PlanPurchaseModal({
         onClose={onClose}
         isBusy={isConnecting}
         panelClassName="max-w-md"
+        variant="dark"
       >
         <div className="grid gap-4">
           <div className="grid gap-1.5">
-            <p className="m-0 text-sm text-[var(--muted)]">Voucher code</p>
-            <p className="m-0 break-all rounded-lg bg-[var(--bg-soft)] p-3 text-center font-mono text-lg font-bold text-[var(--main-dark)]">
+            <p className="m-0 text-sm text-white/70">Voucher code</p>
+            <p className="m-0 break-all rounded-lg bg-black/40 p-3 text-center font-mono text-lg font-bold text-white">
               {claimedVoucherCode}
             </p>
             <button
               type="button"
-              className={styles.button.secondary}
+              className={`${darkPanelButton} ${styles.bg.glass}`}
               onClick={copyCode}
               disabled={isConnecting}
             >
@@ -153,7 +159,7 @@ export function PlanPurchaseModal({
             </button>
           </div>
 
-          <p className={`m-0 ${styles.text.hint}`}>
+          <p className={`m-0 !text-white/70 ${styles.text.hint}`}>
             Copy and save this code somewhere safe. If you disconnect and need
             to get back online, type this code on the portal.
           </p>
@@ -166,7 +172,7 @@ export function PlanPurchaseModal({
 
           <button
             type="button"
-            className={styles.button.primary}
+            className={`${darkPanelButton} ${styles.bg.glass}`}
             onClick={onConnect}
             disabled={isConnecting}
           >
@@ -190,6 +196,7 @@ export function PlanPurchaseModal({
       onClose={onClose}
       isBusy={isBusy}
       panelClassName="max-w-md"
+      variant="dark"
       notice={
         error || otpError ? (
           <p role="alert" className={styles.form.notice}>
@@ -199,7 +206,10 @@ export function PlanPurchaseModal({
       }
     >
       <form className="grid gap-4" onSubmit={handleSubmit} noValidate>
-        <label className={`grid gap-1.5 ${styles.form.label}`} htmlFor="momo-number">
+        <label
+          className={`grid gap-1.5 !text-white/75 ${styles.form.label}`}
+          htmlFor="momo-number"
+        >
           {isFreeTrial ? 'Phone number' : 'Mobile Money number'}
           <input
             id="momo-number"
@@ -212,13 +222,16 @@ export function PlanPurchaseModal({
             onChange={(event) => setPhone(event.target.value)}
             aria-invalid={isInvalid}
             aria-describedby="momo-help"
-            className={`${styles.form.input} font-mono`}
+            className={`${darkInput} w-full`}
             disabled={busy}
           />
         </label>
 
         {isFreeTrial && otpSent ? (
-          <label className={`grid gap-1.5 ${styles.form.label}`} htmlFor="trial-otp">
+          <label
+            className={`grid gap-1.5 !text-white/75 ${styles.form.label}`}
+            htmlFor="trial-otp"
+          >
             Verification code
             <input
               id="trial-otp"
@@ -228,7 +241,7 @@ export function PlanPurchaseModal({
               placeholder="6-digit code"
               value={otpCode}
               onChange={(event) => setOtpCode(event.target.value)}
-              className={`${styles.form.input} font-mono tracking-[0.3em]`}
+              className={`${darkInput} w-full tracking-[0.3em]`}
               disabled={busy}
             />
           </label>
@@ -237,7 +250,9 @@ export function PlanPurchaseModal({
         <p
           id="momo-help"
           role={isInvalid ? 'alert' : undefined}
-          className={`m-0 ${styles.text.hint} ${isInvalid ? 'text-[var(--danger)]' : ''}`}
+          className={`m-0 ${
+            isInvalid ? 'text-[var(--danger)]' : '!text-white/70'
+          } ${styles.text.hint}`}
         >
           {isInvalid
             ? 'Enter a valid Ghana mobile number, e.g. 0244123456.'
@@ -246,7 +261,11 @@ export function PlanPurchaseModal({
               : 'The voucher code is sent to this number by SMS once the payment succeeds.'}
         </p>
 
-        <button type="submit" className={styles.button.primary} disabled={busy}>
+        <button
+          type="submit"
+          className={`${darkPanelButton} ${styles.bg.glass}`}
+          disabled={busy}
+        >
           {busy
             ? isFreeTrial
               ? 'Please wait...'

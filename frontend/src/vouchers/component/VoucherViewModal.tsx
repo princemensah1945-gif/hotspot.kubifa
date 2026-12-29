@@ -44,6 +44,9 @@ interface VoucherViewModalProps {
   open: boolean
   voucher: Voucher | null
   planName: (planId: number) => string
+  isRegeneratingSecret?: boolean
+  secretError?: string | null
+  onRegenerateSecret?: (voucher: Voucher) => void
   onClose: () => void
 }
 
@@ -51,6 +54,9 @@ export function VoucherViewModal({
   open,
   voucher,
   planName,
+  isRegeneratingSecret = false,
+  secretError = null,
+  onRegenerateSecret,
   onClose,
 }: VoucherViewModalProps) {
   return (
@@ -92,6 +98,18 @@ export function VoucherViewModal({
                 </span>
               }
             />
+            <Detail
+              label="Switch Secret"
+              value={
+                <span className="font-mono tracking-[0.14em]">
+                  {voucher.switch_secret ?? '—'}
+                </span>
+              }
+            />
+            <Detail
+              label="Switch Secret Updated"
+              value={formatDate(voucher.switch_secret_regenerated_at)}
+            />
             <Detail label="MAC Address" value={voucher.mac_address ?? '—'} />
             <Detail label="Date Created" value={formatDate(voucher.created_at)} />
             <Detail label="Date Used" value={formatDate(voucher.used_at)} />
@@ -99,7 +117,25 @@ export function VoucherViewModal({
             <Detail label="Voided" value={formatDate(voucher.voided_at)} />
           </div>
 
-          <div className="mt-2 flex justify-end">
+          {secretError ? (
+            <p role="alert" className={styles.form.notice}>
+              {secretError}
+            </p>
+          ) : null}
+
+          <div className="mt-2 flex justify-between gap-2">
+            {onRegenerateSecret ? (
+              <button
+                type="button"
+                disabled={isRegeneratingSecret}
+                onClick={() => onRegenerateSecret(voucher)}
+                className={styles.button.secondary}
+              >
+                {isRegeneratingSecret
+                  ? 'Regenerating…'
+                  : 'Regenerate Switch Secret'}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={onClose}

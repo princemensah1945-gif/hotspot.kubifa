@@ -185,7 +185,7 @@ export function DevicesPage() {
 
       <DeviceStats summary={summary} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <DeviceTable
           devices={devices}
           isLoading={isLoading}

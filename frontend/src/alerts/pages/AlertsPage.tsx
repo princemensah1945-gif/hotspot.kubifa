@@ -175,7 +175,7 @@ export function AlertsPage() {
 
       <AlertStats summary={summary} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <AlertTable
           alerts={alerts}
           isLoading={isLoading}

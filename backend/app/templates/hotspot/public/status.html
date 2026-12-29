@@ -5,10 +5,48 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
   />
   <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/status" />
   <title>{{BRAND_NAME}} - Status</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #000;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      position: relative;
+      min-height: 100vh;
+      width: 100%;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+      background-color: #000;
+      background-image: url('/tower_b.jpg');
+      background-size: cover;
+      background-position: center;
+      color: #fff;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      text-align: center;
+    }
+    p {
+      margin: 0;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.6;
+    }
+    a {
+      color: #fff;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  </style>
 </head>
 <body>
   <p>

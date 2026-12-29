@@ -75,6 +75,15 @@ export function VoucherTable({
       ),
     },
     {
+      key: 'secret',
+      header: 'Switch Secret',
+      render: (voucher) => (
+        <span className="font-mono text-[12px] font-semibold tracking-[0.12em] text-[var(--main-dark)]">
+          {voucher.switch_secret ?? '—'}
+        </span>
+      ),
+    },
+    {
       key: 'batch',
       header: 'Batch Name',
       render: (voucher) =>

@@ -6,14 +6,22 @@ import { BRAND_NAME } from '@/core/branding'
  *
  * Example: "Kubifa Hotspot" -> dark "Kubifa" + green "Hotspot".
  */
-export function BrandName() {
+export function BrandName({ variant = 'light' }: { variant?: 'light' | 'dark' }) {
   const words = BRAND_NAME.trim().split(/\s+/).filter(Boolean)
   const first = words[0] ?? BRAND_NAME
   const remaining = words.slice(1).join(' ')
 
   return (
     <span>
-      <span className="text-[var(--main-dark)]">{first}</span>
+      <span
+        className={
+          variant === 'dark'
+            ? 'text-white'
+            : 'text-[var(--main-dark)]'
+        }
+      >
+        {first}
+      </span>
       {remaining ? (
         <>
           {' '}

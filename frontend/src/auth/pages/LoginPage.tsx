@@ -5,7 +5,7 @@ import { AuthLayout } from '@/core/layout/auth_layout/AuthLayout'
 export function LoginPage() {
   return (
     <AuthLayout
-      title={<BrandName />}
+      title={<BrandName variant="dark" />}
       subtitle="Sign in to the hotspot"
     >
       <LoginForm />

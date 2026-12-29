@@ -154,7 +154,7 @@ export function BranchesPage() {
 
       <BranchStats summary={summary} branches={branches} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <BranchTable
           branches={branches}
           isLoading={isLoading}

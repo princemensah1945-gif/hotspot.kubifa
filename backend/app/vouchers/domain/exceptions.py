@@ -113,6 +113,36 @@ class VoucherSwitchRequired(VoucherInUse):
         )
 
 
+class VoucherSwitchSecretRequired(VoucherError):
+    code = "switch_secret_required"
+    http_status = 403
+    default_message = "A Switch Secret is required to switch this voucher to another device."
+
+
+class VoucherSwitchSecretInvalid(VoucherError):
+    code = "invalid_switch_secret"
+    http_status = 403
+    default_message = "The Switch Secret is incorrect."
+
+
+class VoucherSwitchSecretLocked(VoucherError):
+    code = "switch_secret_locked"
+    http_status = 429
+    default_message = (
+        "Too many incorrect Switch Secret attempts. Please try again later."
+    )
+
+    def __init__(self, retry_after: int) -> None:
+        retry_after = max(1, int(retry_after))
+        super().__init__(
+            headers={"Retry-After": str(retry_after)},
+            extra={
+                "retry_after": retry_after,
+                "cooldown_seconds": retry_after,
+            },
+        )
+
+
 class VoucherTrialNotSwitchable(VoucherError):
     code = "voucher_trial_not_switchable"
     http_status = 403

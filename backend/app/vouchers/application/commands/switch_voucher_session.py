@@ -27,11 +27,18 @@ from app.vouchers.domain.exceptions import (
     VoucherRouterUnavailable,
     VoucherSwitchConflict,
     VoucherSwitchCooldown,
+    VoucherSwitchSecretInvalid,
+    VoucherSwitchSecretLocked,
+    VoucherSwitchSecretRequired,
     VoucherTrialNotSwitchable,
     VoucherVoided,
 )
 from app.vouchers.domain.services.provisioning_call import call_provision
 from app.vouchers.domain.value_objects.mac_address import MacAddress
+from app.vouchers.domain.value_objects.switch_secret import (
+    normalise_switch_secret,
+    verify_switch_secret,
+)
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 
 logger = logging.getLogger(__name__)
@@ -98,6 +105,7 @@ class SwitchVoucherSessionCommand:
     voucher_code: str
     branch_id: int
     mac_address: str
+    switch_secret: str = ""
 
 
 @dataclass(slots=True)
@@ -128,6 +136,8 @@ class SwitchVoucherSessionHandler:
         verification_attempts: int = 1,
         verification_delay_seconds: float = 0.0,
         sleep: Callable[[float], None] = time.sleep,
+        max_secret_attempts: int = 5,
+        secret_lock_seconds: int = 900,
     ) -> None:
         self._vouchers = vouchers
         self._provisioner = provisioner
@@ -142,6 +152,8 @@ class SwitchVoucherSessionHandler:
         self._cooldown_seconds = max(0, int(cooldown_seconds))
         self._clock = clock
         self._lock_timeout_seconds = max(0, int(lock_timeout_seconds))
+        self._max_secret_attempts = max(1, int(max_secret_attempts))
+        self._secret_lock_seconds = max(1, int(secret_lock_seconds))
         self._verification_attempts = max(1, int(verification_attempts))
         self._verification_delay_seconds = max(
             0.0, float(verification_delay_seconds)
@@ -162,6 +174,20 @@ class SwitchVoucherSessionHandler:
         voucher_id = int(voucher.id)
 
         lock_taken = False
+        # Persist any lazy secret backfill before taking the switch lock: the
+        # handler takes a fresh snapshot after acquiring the lock (rollback),
+        # which would otherwise discard a newly generated legacy secret and
+        # make it differ from the one the caller was shown.
+        committer = getattr(self._vouchers, "commit", None)
+        if callable(committer):
+            try:
+                committer()
+            except Exception:  # noqa: BLE001 - best effort before lock
+                logger.warning(
+                    "Could not persist pre-switch state for voucher %s",
+                    voucher_id,
+                    exc_info=True,
+                )
         acquirer = getattr(self._vouchers, "acquire_switch_lock", None)
         if callable(acquirer):
             try:
@@ -192,6 +218,9 @@ class SwitchVoucherSessionHandler:
 
             expires_at, remaining = self._validate_active(
                 voucher, branch_id=command.branch_id, now=now
+            )
+            self._verify_switch_secret(
+                voucher, command.switch_secret, now=now
             )
             self._check_cooldown(voucher, now)
             result = self._switch(
@@ -578,10 +607,10 @@ class SwitchVoucherSessionHandler:
         target_session: Any,
     ) -> str | None:
         candidates: list[str] = []
-        router_ip = getattr(target_session, "router_ip", None)
+        router_ip = _session_value(target_session, "router_ip", "nas_ip")
         if router_ip:
             candidates.append(str(router_ip))
-        router_id = getattr(target_session, "router_id", None)
+        router_id = _session_value(target_session, "router_id")
         if router_id is not None and self._devices is not None:
             getter = getattr(self._devices, "get", None)
             try:
@@ -618,7 +647,7 @@ class SwitchVoucherSessionHandler:
         if self._devices is None:
             return None
         routers: list[Any] | None = None
-        router_id = getattr(target_session, "router_id", None)
+        router_id = _session_value(target_session, "router_id")
         if router_id is not None and self._adapters is not None:
             getter = getattr(self._devices, "get", None)
             try:
@@ -693,6 +722,94 @@ class SwitchVoucherSessionHandler:
             except Exception:  # noqa: BLE001
                 used = 0
         return max(0, voucher.duration_seconds - used)
+
+    def _verify_switch_secret(
+        self, voucher: Voucher, provided: str | None, *, now: datetime
+    ) -> None:
+        """Require the per-voucher secret; track and lock failed attempts."""
+        locked_until = getattr(voucher, "switch_locked_until", None)
+        if locked_until is not None and locked_until > now:
+            raise VoucherSwitchSecretLocked(
+                self._seconds_until(locked_until, now)
+            )
+        candidate = normalise_switch_secret(provided)
+        if not candidate:
+            raise VoucherSwitchSecretRequired()
+        expected = str(getattr(voucher, "switch_secret", "") or "")
+        if not expected or not verify_switch_secret(expected, candidate):
+            state = self._record_switch_secret_failure(voucher, now)
+            locked_until = (
+                state.get("locked_until")
+                if isinstance(state, dict)
+                else None
+            )
+            if (isinstance(state, dict) and state.get("locked")) or (
+                locked_until is not None and locked_until > now
+            ):
+                raise VoucherSwitchSecretLocked(
+                    self._seconds_until(locked_until, now)
+                    if locked_until is not None
+                    else self._secret_lock_seconds
+                )
+            raise VoucherSwitchSecretInvalid()
+        self._clear_switch_secret_failures(voucher, now)
+
+    @staticmethod
+    def _seconds_until(target: datetime, now: datetime) -> int:
+        return max(1, int((target - now).total_seconds() + 0.999))
+
+    def _record_switch_secret_failure(
+        self, voucher: Voucher, now: datetime
+    ) -> dict[str, Any]:
+        recorder = getattr(self._vouchers, "record_switch_failure", None)
+        if not callable(recorder):
+            return {}
+        try:
+            state = recorder(
+                voucher.id,
+                now=now,
+                max_attempts=self._max_secret_attempts,
+                lock_seconds=self._secret_lock_seconds,
+            )
+        except TypeError:
+            state = recorder(voucher.id, now)
+        except Exception:  # noqa: BLE001 - lockout bookkeeping is best effort
+            logger.warning(
+                "Could not record switch-secret failure for voucher %s",
+                voucher.id,
+                exc_info=True,
+            )
+            return {}
+        # The request transaction is rolled back when we raise; persist the
+        # failed-attempt counter/lock so brute-force protection survives.
+        committer = getattr(self._vouchers, "commit", None)
+        if callable(committer):
+            try:
+                committer()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Could not persist switch-secret failure for voucher %s",
+                    voucher.id,
+                    exc_info=True,
+                )
+        return state if isinstance(state, dict) else {}
+
+    def _clear_switch_secret_failures(
+        self, voucher: Voucher, now: datetime
+    ) -> None:
+        clearer = getattr(self._vouchers, "clear_switch_failures", None)
+        if not callable(clearer):
+            return
+        try:
+            clearer(voucher.id, now=now)
+        except TypeError:
+            clearer(voucher.id, now)
+        except Exception:  # noqa: BLE001 - best effort
+            logger.warning(
+                "Could not clear switch-secret attempts for voucher %s",
+                voucher.id,
+                exc_info=True,
+            )
 
     def _check_cooldown(self, voucher: Voucher, now: datetime) -> None:
         last = getattr(voucher, "last_switched_at", None)
@@ -856,6 +973,20 @@ class SwitchVoucherSessionHandler:
                 voucher_code,
                 exc_info=True,
             )
+
+
+def _session_value(item: Any, *keys: str) -> Any:
+    if isinstance(item, dict):
+        for key in keys:
+            value = item.get(key)
+            if value is not None:
+                return value
+        return None
+    for key in keys:
+        value = getattr(item, key, None)
+        if value is not None:
+            return value
+    return None
 
 
 def _session_mac(item: Any) -> str | None:

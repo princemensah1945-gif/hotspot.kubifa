@@ -152,6 +152,7 @@ class ProcessPaymentWebhook:
                     else None
                 ),
                 duration_seconds=voucher.duration_seconds,
+                switch_secret=voucher.switch_secret,
             )
         except Exception:
             # Internet access must not depend on the SMS provider being up.

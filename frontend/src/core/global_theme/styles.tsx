@@ -11,6 +11,13 @@ export const styles = {
         hint: 'text-[11px] md:text-[13px] xl:text-[12px] tracking-[0.06em] font-medium font-sans text-[var(--muted)]',
     },
 
+    // backgrounds
+    bg: {
+        glass: 'bg-white/15 transition hover:bg-white/25',
+        glassBlur: 'bg-white/15 backdrop-blur transition hover:bg-white/25',
+        darkBlur: 'bg-black/30 backdrop-blur',
+    },
+
     //forms 
     form: {
         title: 'text-[27px] md:text-[33px] xl:text-4xl font-display font-bold capitalize text-[var(--main-dark)]',

@@ -41,6 +41,7 @@ export interface RedeemResponse {
 
 export interface SwitchDeviceRequest {
   voucher_code: string
+  switch_secret: string
   portal_token: string
 }
 
@@ -178,6 +179,20 @@ export function switchErrorMessage(error: unknown): string {
   }
   const code = error.code || (typeof error.details['code'] === 'string' ? error.details['code'] : '')
   switch (code) {
+    case 'switch_secret_required':
+    case 'invalid_switch_secret':
+      return 'Enter the correct Switch Secret from your voucher SMS or receipt.'
+    case 'switch_secret_locked': {
+      const seconds =
+        numberFromDetails(error.details, 'retry_after') ||
+        numberFromDetails(error.details, 'cooldown_seconds') ||
+        error.retryAfter ||
+        0
+      if (seconds > 0) {
+        return `Too many incorrect Switch Secrets. Please try again in ${Math.ceil(seconds)} seconds.`
+      }
+      return 'Too many incorrect Switch Secrets. Please try again later.'
+    }
     case 'device_not_verified':
       return 'This device could not be verified on the branch hotspot network. Connect to the hotspot Wi-Fi and try again.'
     case 'voucher_trial_not_switchable':

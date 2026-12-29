@@ -15,6 +15,7 @@ import { BranchPortalPage } from '@/plans/pages/BranchPortalPage'
 import { HomePage } from '@/plans/pages/HomePage'
 import { PlansPage } from '@/plans/pages/PlansPage'
 import { RadiusPage } from '@/radius/pages/RadiusPage'
+import { SchedulesLogsPage } from '@/schedules/pages/SchedulesLogsPage'
 import { LiveSessionsPage } from '@/sessions/pages/LiveSessionsPage'
 import { SessionPage } from '@/sessions/pages/SessionPage'
 import { StatusPage } from '@/sessions/pages/StatusPage'
@@ -53,6 +54,7 @@ export function App() {
           <Route path="/devices/:publicId" element={<DeviceDetailsPage />} />
           <Route path="/sessions" element={<LiveSessionsPage />} />
           <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/schedules" element={<SchedulesLogsPage />} />
           <Route path="/templates" element={<TemplatesPage />} />
           <Route path="/radius" element={<RadiusPage />} />
           <Route path="/plans" element={<PlansPage />} />

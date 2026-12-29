@@ -26,6 +26,10 @@ class VoucherDTO:
     expires_at: datetime | None
     expiry_days: int
     created_at: datetime | None
+    switch_secret: str | None = None
+    switch_secret_regenerated_at: datetime | None = None
+    switch_failed_attempts: int = 0
+    switch_locked_until: datetime | None = None
 
     @classmethod
     def from_entity(
@@ -50,6 +54,12 @@ class VoucherDTO:
             expires_at=voucher.expires_at,
             expiry_days=voucher.expiry_days,
             created_at=voucher.created_at,
+            switch_secret=voucher.switch_secret,
+            switch_secret_regenerated_at=voucher.switch_secret_regenerated_at,
+            switch_failed_attempts=int(
+                getattr(voucher, "switch_failed_attempts", 0) or 0
+            ),
+            switch_locked_until=getattr(voucher, "switch_locked_until", None),
         )
 
 

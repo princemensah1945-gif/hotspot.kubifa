@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -42,6 +43,7 @@ from app.plans.presentation.http.plan_router import router as plan_router
 from app.plans.presentation.http.public_plan_router import router as public_plan_router
 from app.radius.infrastructure.seed import ensure_radius_seeded
 from app.radius.presentation.http.radius_router import router as radius_router
+from app.schedules.presentation.http.schedule_router import router as schedule_router
 from app.sessions.presentation.http.public_session_router import (
     router as public_session_router,
 )
@@ -92,6 +94,7 @@ app.add_middleware(
 
 app.include_router(admin_auth_router, prefix=settings.api_v1_prefix)
 app.include_router(alert_router, prefix=settings.api_v1_prefix)
+app.include_router(schedule_router, prefix=settings.api_v1_prefix)
 app.include_router(dashboard_router, prefix=settings.api_v1_prefix)
 app.include_router(branch_router, prefix=settings.api_v1_prefix)
 app.include_router(public_branch_router, prefix=settings.api_v1_prefix)
@@ -119,6 +122,36 @@ async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
         exc.to_payload(),
         status_code=exc.http_status,
         headers=exc.headers or None,
+    )
+
+
+def _redacted_validation_errors(errors: list[dict]) -> list[dict]:
+    """Never echo a submitted switch_secret back in a 422 response."""
+    redacted: list[dict] = []
+    for error in errors:
+        item = dict(error)
+        loc = tuple(item.get("loc") or ())
+        if "switch_secret" in loc or "switchSecret" in loc:
+            item.pop("input", None)
+        elif isinstance(item.get("input"), dict):
+            cleaned = {
+                key: value
+                for key, value in item["input"].items()
+                if key not in ("switch_secret", "switchSecret")
+            }
+            if cleaned != item["input"]:
+                item["input"] = cleaned
+        redacted.append(item)
+    return redacted
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(
+    _: Request, exc: RequestValidationError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _redacted_validation_errors(list(exc.errors()))},
     )
 
 

@@ -75,12 +75,16 @@ function formatVoucherCode(raw: string): string {
 interface VoucherCardProps {
   portalToken?: string | null
   onSwitchRequired?: (info: SwitchRequiredInfo) => void
+  /** `dark` renders the glass card over the tower background (branch portal). */
+  variant?: 'light' | 'dark'
 }
 
 export function VoucherCard({
   portalToken = null,
   onSwitchRequired,
+  variant = 'light',
 }: VoucherCardProps = {}) {
+  const isDark = variant === 'dark'
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isActivating, setIsActivating] = useState(false)
@@ -171,9 +175,19 @@ export function VoucherCard({
     }
   }
 
+  const cardBg = isDark
+    ? styles.bg.darkBlur
+    : 'bg-[var(--bg-soft)]'
+  const headingTone = isDark
+    ? '!text-white'
+    : '!text-[var(--main-dark)]'
+  const hintTone = isDark ? '!text-white/70' : ''
+
   return (
-    <article className="bg-[var(--bg-soft)] p-2 md:p-5 space-y-2 md:space-y-0 bottom-0 rounded-xl">
-      <p className={`mb-0 !text-[var(--main-dark)] ${styles.text.h4}`}>
+    <article
+      className={`${cardBg} p-4 md:p-5 space-y-2 md:space-y-0 bottom-0 rounded-xl`}
+    >
+      <p className={`mb-0 ${headingTone} ${styles.text.h4}`}>
         Have a voucher? Type it here.
       </p>
 
@@ -197,12 +211,20 @@ export function VoucherCard({
           placeholder="____-____-_____"
           value={formatted}
           onChange={(event) => setCode(event.target.value)}
-          className={`${styles.form.input} text-center font-mono uppercase tracking-[0.18em]`}
+          className={
+            isDark
+              ? 'min-w-0 flex-1 rounded-xl border-0 bg-black/40 px-3 py-4 font-mono text-sm text-white placeholder:text-white/35 focus:border-white/70 focus:outline-none text-center uppercase tracking-[0.18em]'
+              : `${styles.form.input} text-center font-mono uppercase tracking-[0.18em]`
+          }
         />
 
         <button
           type="submit"
-          className={styles.button.primary}
+          className={
+            isDark
+              ? `inline-flex items-center justify-center rounded-xl px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white disabled:cursor-not-allowed disabled:opacity-50 ${styles.bg.glass}`
+              : styles.button.primary
+          }
           disabled={
             !isComplete || !isOnHotspot || isActivating || isCoolingDown
           }
@@ -216,14 +238,17 @@ export function VoucherCard({
       </form>
 
       {isCoolingDown ? (
-        <p role="status" className={`m-0 mt-3 ${styles.text.hint}`}>
+        <p
+          role="status"
+          className={`m-0 mt-3 ${hintTone} ${styles.text.hint}`}
+        >
           Too many attempts from this device. Activation is paused - try again
           in {formatCooldown(cooldownLeft)}.
         </p>
       ) : null}
 
       {isOnHotspot ? null : (
-        <p className={`m-0 mt-3 ${styles.text.hint}`}>
+        <p className={`m-0 mt-3 ${hintTone} ${styles.text.hint}`}>
           Join the hotspot Wi-Fi first - this card activates your voucher
           automatically once you are on it.
         </p>

@@ -332,7 +332,7 @@ export function SessionTable({
       title={title}
       actions={actions}
       notice={notice}
-      className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm"
+      className="rounded-2xl bg-[var(--bg-main)] shadow-sm"
       emptyState={
         <div className="flex flex-col items-center gap-3 text-center">
           <span className="grid h-10 w-10 place-items-center rounded-full bg-[var(--bg-soft)] text-[var(--muted)]">

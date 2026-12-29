@@ -155,11 +155,28 @@ done
 # available column so a deploy can purge immediately).
 add_column_if_missing vouchers expired_at "DATETIME NULL" deactivated_at
 add_column_if_missing vouchers last_switched_at "DATETIME NULL" expires_at
+add_column_if_missing vouchers switch_secret "VARCHAR(16) NOT NULL DEFAULT ''" last_switched_at
+add_column_if_missing vouchers switch_secret_enc "VARCHAR(512) DEFAULT NULL" switch_secret
+add_column_if_missing vouchers switch_secret_regenerated_at "DATETIME NULL" switch_secret_enc
+add_column_if_missing vouchers switch_failed_attempts "INT NOT NULL DEFAULT 0" switch_secret_regenerated_at
+add_column_if_missing vouchers switch_locked_until "DATETIME NULL" switch_failed_attempts
 add_index_if_missing vouchers ix_vouchers_status_expired_at "(status, expired_at)"
 echo "db-init: backfilling vouchers.expired_at for EXPIRED rows"
 mysql_app -e "UPDATE vouchers
   SET expired_at = COALESCE(deactivated_at, expires_at, used_at, updated_at, created_at)
   WHERE status = 'EXPIRED' AND expired_at IS NULL";
+
+# Per-voucher device-switch secret: legacy rows get a random 8-char secret.
+# Rows with app-encrypted `switch_secret_enc` are never overwritten here.
+echo "db-init: backfilling vouchers.switch_secret for legacy rows"
+mysql_app -e "UPDATE vouchers
+  SET switch_secret = SUBSTRING(
+        REPLACE(REPLACE(UPPER(MD5(CONCAT(id, ':', RAND(), ':', UUID()))), '0', 'A'), '1', 'B'),
+        1, 8
+      ),
+      switch_secret_regenerated_at = COALESCE(switch_secret_regenerated_at, NOW())
+  WHERE (switch_secret IS NULL OR switch_secret = '')
+    AND (switch_secret_enc IS NULL OR switch_secret_enc = '')";
 
 # Multi-device voucher bindings. The init script creates this on fresh volumes;
 # re-assert it here for volumes that were initialized before the feature.
@@ -200,7 +217,30 @@ SELECT v.id, v.branch_id, UPPER(TRIM(v.mac_address)), 'ACTIVE',
         AND b.mac_address = UPPER(TRIM(v.mac_address))
         AND b.state = 'ACTIVE'
    )";
-
+# Task execution history for Schedules & Logs. Kept here as well as in the
+# init SQL so existing MySQL volumes heal on every deploy.
+echo "db-init: ensuring task_run_logs table"
+mysql_app -e "CREATE TABLE IF NOT EXISTS task_run_logs (
+  id                    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_name             VARCHAR(128) NOT NULL,
+  task_id               VARCHAR(128) NOT NULL,
+  queue                 VARCHAR(64) DEFAULT NULL,
+  status                ENUM('STARTED','SUCCESS','FAILURE') NOT NULL,
+  started_at            DATETIME NOT NULL,
+  finished_at           DATETIME DEFAULT NULL,
+  duration_ms           INT DEFAULT NULL,
+  summary_json          JSON DEFAULT NULL,
+  error_type            VARCHAR(128) DEFAULT NULL,
+  error_message         TEXT DEFAULT NULL,
+  triggered_by          VARCHAR(32) NOT NULL DEFAULT 'beat',
+  triggered_by_admin_id BIGINT DEFAULT NULL,
+  created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_task_run_logs_task_id (task_id),
+  KEY ix_task_run_logs_started_at (started_at),
+  KEY ix_task_run_logs_task_name_started_at (task_name, started_at),
+  KEY ix_task_run_logs_status_started_at (status, started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;";
 # --------------------------------------------------------------- 3. roles ---
 # Never fatal: FreeRADIUS is the only consumer of the radius account.
 if [ "${DB_INIT_ROLES:-1}" = "1" ] && [ -n "${RADIUS_DB_USER:-}" ]; then

@@ -275,6 +275,33 @@ class VoucherRepository(Protocol):
         """Total accounted session seconds for a RADIUS username."""
         ...
 
+    def regenerate_switch_secret(
+        self, voucher_id: int, *, now: datetime | None = None
+    ) -> Voucher:
+        """Rotate the per-voucher device-switch secret."""
+        ...
+
+    def record_switch_failure(
+        self,
+        voucher_id: int,
+        *,
+        now: datetime | None = None,
+        max_attempts: int = 5,
+        lock_seconds: int = 900,
+    ) -> dict[str, Any]:
+        """Count a wrong switch secret and lock after max attempts."""
+        ...
+
+    def clear_switch_failures(
+        self, voucher_id: int, *, now: datetime | None = None
+    ) -> None:
+        """Reset switch-secret failed attempts after a successful check."""
+        ...
+
+    def backfill_switch_secrets(self) -> int:
+        """Generate switch secrets for legacy rows missing one."""
+        ...
+
     def active_session_nas_ips(self, username: str) -> list[str]:
         """Current open-session NAS IPs for a RADIUS username."""
         ...

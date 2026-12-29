@@ -22,12 +22,16 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
         className="pointer-events-none absolute inset-0 bg-black/60"
       />
 
-      <section className="auth-card-glass relative z-10 w-full max-w-md rounded-2xl border p-6 shadow-2xl md:p-8">
+      <section
+        className={`relative z-10 w-full max-w-md rounded-2xl p-6 shadow-2xl md:p-8 ${styles.bg.darkBlur}`}
+      >
         <header>
-          <h1 className={`m-0 text-[var(--main-dark)] ${styles.form.title}`}>
-            {title}
-          </h1>
-          {subtitle ? <p className={`mb-6 mt-1 ${styles.form.importMessage}`}>{subtitle}</p> : null}
+          <h1 className={`m-0 !text-white ${styles.form.title}`}>{title}</h1>
+          {subtitle ? (
+            <p className={`mb-6 mt-1 !text-white/70 ${styles.form.importMessage}`}>
+              {subtitle}
+            </p>
+          ) : null}
         </header>
 
         {children}

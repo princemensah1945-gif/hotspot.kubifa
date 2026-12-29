@@ -51,7 +51,7 @@ export function FinancePage() {
 
       <FinanceStats metrics={metrics} period={period} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <LedgerTable
           entries={entries}
           isLoading={isLoading}

@@ -38,6 +38,7 @@ class SmsGateway(Protocol):
         branch_id: int | None = None,
         mac_address: str | None = None,
         duration_seconds: int | None = None,
+        switch_secret: str | None = None,
     ) -> None: ...
 
     def send_otp(
@@ -76,15 +77,30 @@ def _message(
     plan_name: str,
     expires_at: datetime | None,
     status_url: str,
+    switch_secret: str | None = None,
 ) -> str:
     validity = (
         f", valid until {expires_at:%d %b %Y %H:%M} UTC" if expires_at else ""
     )
+    if switch_secret:
+        return (
+            f"Hey, your {plan_name} voucher is {code}{validity}. "
+            f"Switch Secret: {switch_secret}. "
+            "Connect to Wi-Fi and enter the voucher. "
+            f"Visit {status_url} to check your balance."
+        )
     return (
         f"Hey, your {plan_name} voucher is {code}{validity}. "
         "Connect to Wi-Fi and enter the password. "
         f"Visit {status_url} to check your balance."
     )
+
+
+def _redact_secret(message: str, secret: str | None) -> str:
+    if not secret:
+        return message
+    return message.replace(str(secret), "********")
+
 
 
 class LoggingSmsGateway:
@@ -104,28 +120,31 @@ class LoggingSmsGateway:
         branch_id: int | None = None,
         mac_address: str | None = None,
         duration_seconds: int | None = None,
+        switch_secret: str | None = None,
     ) -> None:
         if self._settings.is_production:
             raise SmsDeliveryError(
                 "SMS is not configured: refusing to log voucher codes in production."
             )
+        message = _message(
+            code=code,
+            plan_name=plan_name,
+            expires_at=expires_at,
+            status_url=_status_url(
+                self._settings,
+                code=code,
+                voucher_id=voucher_id,
+                branch_id=branch_id,
+                mac_address=mac_address,
+                expires_at=expires_at,
+                duration_seconds=duration_seconds,
+            ),
+            switch_secret=switch_secret,
+        )
         logger.info(
             "DEV SMS to %s: %s",
             phone,
-            _message(
-                code=code,
-                plan_name=plan_name,
-                expires_at=expires_at,
-                status_url=_status_url(
-                    self._settings,
-                    code=code,
-                    voucher_id=voucher_id,
-                    branch_id=branch_id,
-                    mac_address=mac_address,
-                    expires_at=expires_at,
-                    duration_seconds=duration_seconds,
-                ),
-            ),
+            _redact_secret(message, switch_secret),
         )
 
     def send_otp(
@@ -171,6 +190,7 @@ class HttpSmsGateway:
         branch_id: int | None = None,
         mac_address: str | None = None,
         duration_seconds: int | None = None,
+        switch_secret: str | None = None,
     ) -> None:
         self._deliver(
             phone=phone,
@@ -187,6 +207,7 @@ class HttpSmsGateway:
                     expires_at=expires_at,
                     duration_seconds=duration_seconds,
                 ),
+                switch_secret=switch_secret,
             ),
         )
 

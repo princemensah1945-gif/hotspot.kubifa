@@ -29,6 +29,8 @@ export interface Voucher {
   voided_at: string | null
   expires_at: string | null
   created_at: string | null
+  switch_secret: string | null
+  switch_secret_regenerated_at: string | null
 }
 
 export interface VoucherSummary {
@@ -102,6 +104,13 @@ export const voucherService = {
 
   void(voucherId: number): Promise<Voucher> {
     return apiFetch<Voucher>(`/vouchers/${voucherId}/void`, { method: 'POST' })
+  },
+
+  regenerateSwitchSecret(voucherId: number): Promise<Voucher> {
+    return apiFetch<Voucher>(
+      `/vouchers/${voucherId}/regenerate-switch-secret`,
+      { method: 'POST' },
+    )
   },
 
   /** Download the filtered list as CSV (cookies travel with the navigation). */

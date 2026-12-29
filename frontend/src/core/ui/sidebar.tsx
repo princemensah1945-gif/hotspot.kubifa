@@ -11,6 +11,7 @@ import {
   Building2,
   FileCode2,
   LayoutDashboard,
+  ListChecks,
   Network,
   Router,
   ShieldCheck,
@@ -66,7 +67,11 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Ops',
     items: [
       { label: 'Alerts', icon: Bell, to: '/alerts' },
-      // {label: 'Configuration', }
+      {
+        label: 'Schedules & Logs',
+        icon: ListChecks,
+        to: '/schedules',
+      },
     ],
   },
 ]

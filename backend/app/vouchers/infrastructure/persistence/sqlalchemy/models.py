@@ -119,6 +119,23 @@ class VoucherModel(Base):
     last_switched_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
+    # Per-voucher device-switch secret (Fernet ciphertext; plain legacy
+    # backfill fallback lives in `switch_secret`).
+    switch_secret: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="", server_default=text("''")
+    )
+    switch_secret_enc: Mapped[str | None] = mapped_column(
+        String(512), nullable=True
+    )
+    switch_secret_regenerated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+    switch_failed_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    switch_locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
     trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Terminal expiry timestamp; the retention purge ages on this column.

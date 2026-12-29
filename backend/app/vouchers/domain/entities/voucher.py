@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -17,6 +17,9 @@ from app.vouchers.domain.services.radius_limits import (
     total_limit_attributes,
 )
 from app.vouchers.domain.value_objects.mac_address import MacAddress
+from app.vouchers.domain.value_objects.switch_secret import (
+    generate_switch_secret,
+)
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 
 
@@ -123,6 +126,11 @@ class Voucher:
     expires_at: datetime | None = None
     #: Durable timestamp of the last successful explicit device switch.
     last_switched_at: datetime | None = None
+    #: Second factor for switching the voucher to a different device.
+    switch_secret: str | None = field(default=None, repr=False)
+    switch_secret_regenerated_at: datetime | None = None
+    switch_failed_attempts: int = 0
+    switch_locked_until: datetime | None = None
     #: Set once, when the voucher becomes terminally EXPIRED (retention clock).
     expired_at: datetime | None = None
     created_at: datetime | None = None
@@ -149,6 +157,10 @@ class Voucher:
                 "After-trial policy must be CHARGE, CUT_OFF or RUN_DOWN."
             )
         self.ensure_radius_credentials()
+        if not self.switch_secret:
+            self.switch_secret = generate_switch_secret()
+        else:
+            self.switch_secret = str(self.switch_secret).strip().upper()
         self.burst_enabled = bool(self.burst_enabled)
         self.fup_enabled = bool(self.fup_enabled)
         if isinstance(self.active_mac, str):

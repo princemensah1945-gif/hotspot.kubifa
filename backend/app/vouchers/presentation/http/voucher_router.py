@@ -87,6 +87,10 @@ class VoucherResponse(BaseModel):
     expires_at: datetime | None
     expiry_days: int = 30
     created_at: datetime | None
+    switch_secret: str | None = None
+    switch_secret_regenerated_at: datetime | None = None
+    switch_failed_attempts: int = 0
+    switch_locked_until: datetime | None = None
 
 
 class VoucherSummaryResponse(BaseModel):
@@ -233,6 +237,7 @@ def export_vouchers(
             "used_at",
             "expires_at",
             "created_at",
+            "switch_secret",
         ]
     )
     for voucher in vouchers:
@@ -247,6 +252,7 @@ def export_vouchers(
                 voucher.used_at.isoformat() if voucher.used_at else "",
                 voucher.expires_at.isoformat() if voucher.expires_at else "",
                 voucher.created_at.isoformat() if voucher.created_at else "",
+                voucher.switch_secret or "",
             ]
         )
 
@@ -268,4 +274,18 @@ def void_voucher(
     repository: VoucherRepository = Depends(get_voucher_repository),
 ) -> VoucherResponse:
     voucher = repository.void(voucher_id, voided_at=utcnow())
+    return VoucherResponse.model_validate(VoucherDTO.from_entity(voucher))
+
+
+@router.post(
+    "/{voucher_id}/regenerate-switch-secret",
+    response_model=VoucherResponse,
+    dependencies=[Depends(get_current_admin)],
+    summary="Rotate a voucher's device-switch secret",
+)
+def regenerate_switch_secret(
+    voucher_id: int,
+    repository: VoucherRepository = Depends(get_voucher_repository),
+) -> VoucherResponse:
+    voucher = repository.regenerate_switch_secret(voucher_id, now=utcnow())
     return VoucherResponse.model_validate(VoucherDTO.from_entity(voucher))

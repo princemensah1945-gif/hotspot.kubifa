@@ -16,6 +16,8 @@ interface HeaderProps {
    * hotspot customers, so the admin Login link is not rendered at all.
    */
   showLogin?: boolean
+  /** `dark` renders a transparent bar over the tower background. */
+  variant?: 'light' | 'dark'
 }
 
 /**
@@ -23,15 +25,25 @@ interface HeaderProps {
  * the right; signed-in admins see the brand on the left and the sidebar toggle
  * on the right, with Login hidden.
  */
-export function Header({ fullWidth = false, onMenuClick, showLogin = true }: HeaderProps) {
+export function Header({
+  fullWidth = false,
+  onMenuClick,
+  showLogin = true,
+  variant = 'light',
+}: HeaderProps) {
   const { status } = useAuth()
   const isAuthenticated = status === 'authenticated'
   // Signed-in admins land on the overview; visitors keep the public portal.
   const brandTarget = isAuthenticated ? '/dashboard' : '/'
+  const isDark = variant === 'dark'
 
   return (
     <header
-      className={`border-b border-[var(--text)] bg-[var(--bg-main)] ${styles.height.main}`}
+      className={`${
+        isDark
+          ? `border-b border-white/15 ${styles.bg.glass}`
+          : 'border-b border-[var(--text)] bg-[var(--bg-main)]'
+      } ${styles.height.main}`}
     >
       <div
         className={`flex h-full w-full items-center justify-between gap-4 ${styles.padding.less} ${
@@ -43,7 +55,7 @@ export function Header({ fullWidth = false, onMenuClick, showLogin = true }: Hea
           title={BRAND_NAME}
           className={`min-w-0 truncate no-underline ${styles.text.h1}`}
         >
-          <BrandName />
+          <BrandName variant={variant} />
         </Link>
 
         {isAuthenticated && onMenuClick ? (

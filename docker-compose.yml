@@ -34,6 +34,8 @@ x-app-environment: &app-environment
   VOUCHER_PURGE_BATCH_SIZE: ${VOUCHER_PURGE_BATCH_SIZE:-1000}
   VOUCHER_PURGE_MAX_BATCHES: ${VOUCHER_PURGE_MAX_BATCHES:-50}
   VOUCHER_VOID_RETENTION_DAYS: ${VOUCHER_VOID_RETENTION_DAYS:-0}
+  TASK_RUN_LOG_RETENTION_DAYS: ${TASK_RUN_LOG_RETENTION_DAYS:-90}
+  TASK_RUN_STALE_SECONDS: ${TASK_RUN_STALE_SECONDS:-600}
   # Mount point of every API router (admin auth included).
   API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
   DB_HOST: mysql
@@ -147,6 +149,9 @@ x-backend-build: &backend-build
   context: ./backend
   dockerfile: Dockerfile
   target: development
+  # Avoid BuildKit metadata provenance failures on local Docker/containerd.
+  provenance: false
+  sbom: false
 
 services:
   # ---------------------------------------------------------------------------
@@ -246,10 +251,11 @@ services:
       - "1812/udp"
       - "1813/udp"
     ports:
-      # Publish AAA on the router-reachable LAN address only. RADIUS_SERVER_IP
-      # must be an IP literal (Docker DNS names are not resolvable by MikroTik).
-      - "${RADIUS_SERVER_IP:-0.0.0.0}:1812:1812/udp"
-      - "${RADIUS_SERVER_IP:-0.0.0.0}:1813:1813/udp"
+      # RADIUS_SERVER_IP is the advertised/lab tunnel address (10.100.0.1 in
+      # local testing). RADIUS_BIND_IP is the host interface Docker binds;
+      # local dev can set 0.0.0.0 when no tunnel interface exists yet.
+      - "${RADIUS_BIND_IP:-0.0.0.0}:1812:1812/udp"
+      - "${RADIUS_BIND_IP:-0.0.0.0}:1813:1813/udp"
     healthcheck:
       # Status-Server probe on the loopback-only status socket. radclient reads
       # attributes from stdin; without one it prints "Nothing to send" and
@@ -398,6 +404,9 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       target: development
+      # Avoid BuildKit metadata provenance failures on local Docker/containerd.
+      provenance: false
+      sbom: false
     image: hotspot.kubifa-frontend:dev
     container_name: hotspot.kubifa-frontend
     restart: unless-stopped

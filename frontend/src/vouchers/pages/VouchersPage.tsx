@@ -44,6 +44,8 @@ export function VouchersPage() {
   const [voiding, setVoiding] = useState<Voucher | null>(null)
   const [isVoiding, setIsVoiding] = useState(false)
   const [voidError, setVoidError] = useState<string | null>(null)
+  const [isRegeneratingSecret, setIsRegeneratingSecret] = useState(false)
+  const [secretError, setSecretError] = useState<string | null>(null)
 
   const planNames = new Map(plans.map((plan) => [plan.id, plan.name]))
   const planName = (planId: number) => planNames.get(planId) ?? `Plan #${planId}`
@@ -103,6 +105,23 @@ export function VouchersPage() {
     }
   }, [refresh, voiding])
 
+  const handleRegenerateSecret = useCallback(
+    async (voucher: Voucher) => {
+      setIsRegeneratingSecret(true)
+      setSecretError(null)
+      try {
+        const updated = await voucherService.regenerateSwitchSecret(voucher.id)
+        setViewing(updated)
+        refresh()
+      } catch (caught: unknown) {
+        setSecretError(voucherErrorMessage(caught))
+      } finally {
+        setIsRegeneratingSecret(false)
+      }
+    },
+    [refresh],
+  )
+
   const printVoucher = useCallback(
     (voucher: Voucher) => {
       const planLabel = planName(voucher.plan_id)
@@ -121,6 +140,7 @@ export function VouchersPage() {
   <body>
     <p class="muted">WiFi Access Voucher</p>
     <p class="code">${escapeHtml(voucher.formatted_code)}</p>
+    <p>Switch Secret: <strong>${escapeHtml(voucher.switch_secret ?? '—')}</strong></p>
     <p>${escapeHtml(planLabel)}</p>
     <p class="muted">${escapeHtml(voucher.status === 'IN_USE' ? 'IN USE' : voucher.status)}</p>
   </body>
@@ -154,7 +174,7 @@ export function VouchersPage() {
 
       <VoucherStats summary={summary} />
 
-      <section className="rounded-2xl border border-[var(--text)] bg-[var(--bg-main)] shadow-sm">
+      <section className="rounded-2xl bg-[var(--bg-main)] shadow-sm">
         <VoucherTable
           vouchers={vouchers}
           planName={planName}
@@ -232,7 +252,13 @@ export function VouchersPage() {
         open={viewing !== null}
         voucher={viewing}
         planName={planName}
-        onClose={() => setViewing(null)}
+        isRegeneratingSecret={isRegeneratingSecret}
+        secretError={secretError}
+        onRegenerateSecret={(voucher) => void handleRegenerateSecret(voucher)}
+        onClose={() => {
+          setViewing(null)
+          setSecretError(null)
+        }}
       />
 
       <BranchConfirmModel

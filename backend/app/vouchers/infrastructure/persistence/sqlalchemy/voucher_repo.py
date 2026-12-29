@@ -10,7 +10,7 @@ import hashlib
 import logging
 import secrets
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text, update
@@ -33,6 +33,9 @@ from app.vouchers.domain.exceptions import (
     VoucherNotVoidable,
 )
 from app.vouchers.domain.value_objects.mac_address import MacAddress
+from app.vouchers.domain.value_objects.switch_secret import (
+    generate_switch_secret,
+)
 from app.vouchers.domain.value_objects.voucher_code import VoucherCode
 from app.vouchers.infrastructure.persistence.sqlalchemy.models import (
     RadCheckModel,
@@ -100,6 +103,8 @@ class SqlAlchemyVoucherRepository:
             voucher.batch_id = batch_model.id
             voucher.created_at = now
             voucher.updated_at = now
+            if voucher.switch_secret_regenerated_at is None:
+                voucher.switch_secret_regenerated_at = now
             models.append(
                 VoucherModel(
                     branch_id=voucher.branch_id,
@@ -115,6 +120,17 @@ class SqlAlchemyVoucherRepository:
                     ),
                     status=voucher.status,
                     mac_address=None,
+                    switch_secret="",
+                    switch_secret_enc=(
+                        get_secret_box().encrypt(voucher.switch_secret)
+                        if voucher.switch_secret
+                        else None
+                    ),
+                    switch_secret_regenerated_at=(
+                        voucher.switch_secret_regenerated_at or now
+                    ),
+                    switch_failed_attempts=0,
+                    switch_locked_until=None,
                     trial_expires_at=voucher.trial_expires_at,
                     deactivated_at=voucher.deactivated_at,
                     after_trial_policy=voucher.after_trial_policy,
@@ -1360,6 +1376,118 @@ class SqlAlchemyVoucherRepository:
         ).scalar_one_or_none()
         return row is not None
 
+    # ------------------------------------------------- switch secret -------
+    def regenerate_switch_secret(
+        self, voucher_id: int, *, now: datetime | None = None
+    ) -> Voucher:
+        """Rotate a voucher's switch secret and clear any lockout state."""
+        at = now or utcnow()
+        model = self._session.execute(
+            select(VoucherModel)
+            .where(VoucherModel.id == voucher_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if model is None:
+            raise VoucherNotFound()
+        secret = generate_switch_secret()
+        model.switch_secret_enc = get_secret_box().encrypt(secret)
+        model.switch_secret = ""
+        model.switch_secret_regenerated_at = at
+        model.switch_failed_attempts = 0
+        model.switch_locked_until = None
+        model.updated_at = at
+        self._session.flush()
+        return _to_entity(model)
+
+    def record_switch_failure(
+        self,
+        voucher_id: int,
+        *,
+        now: datetime | None = None,
+        max_attempts: int = 5,
+        lock_seconds: int = 900,
+    ) -> dict[str, Any]:
+        """Increment failed switch-secret attempts and lock after the limit."""
+        at = now or utcnow()
+        model = self._session.execute(
+            select(VoucherModel)
+            .where(VoucherModel.id == voucher_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if model is None:
+            raise VoucherNotFound()
+        locked_until = model.switch_locked_until
+        if locked_until is not None and locked_until > at:
+            return {
+                "locked": True,
+                "attempts": int(model.switch_failed_attempts or 0),
+                "locked_until": locked_until,
+            }
+        attempts = int(model.switch_failed_attempts or 0) + 1
+        if attempts >= max(1, int(max_attempts)):
+            model.switch_failed_attempts = 0
+            model.switch_locked_until = at + timedelta(
+                seconds=max(1, int(lock_seconds))
+            )
+            locked = True
+        else:
+            model.switch_failed_attempts = attempts
+            model.switch_locked_until = None
+            locked = False
+        model.updated_at = at
+        self._session.flush()
+        return {
+            "locked": locked,
+            "attempts": attempts,
+            "locked_until": model.switch_locked_until,
+        }
+
+    def clear_switch_failures(
+        self, voucher_id: int, *, now: datetime | None = None
+    ) -> None:
+        at = now or utcnow()
+        model = self._session.execute(
+            select(VoucherModel)
+            .where(VoucherModel.id == voucher_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if model is None:
+            return
+        if (
+            int(model.switch_failed_attempts or 0) == 0
+            and model.switch_locked_until is None
+        ):
+            return
+        model.switch_failed_attempts = 0
+        model.switch_locked_until = None
+        model.updated_at = at
+        self._session.flush()
+
+    def backfill_switch_secrets(self) -> int:
+        """One-off idempotent backfill for legacy rows without a secret."""
+        rows = self._session.execute(
+            select(VoucherModel).where(
+                or_(
+                    VoucherModel.switch_secret_enc.is_(None),
+                    VoucherModel.switch_secret_enc == "",
+                ),
+                or_(
+                    VoucherModel.switch_secret.is_(None),
+                    VoucherModel.switch_secret == "",
+                ),
+            )
+        ).scalars().all()
+        now = utcnow()
+        for model in rows:
+            secret = generate_switch_secret()
+            model.switch_secret_enc = get_secret_box().encrypt(secret)
+            model.switch_secret = ""
+            if model.switch_secret_regenerated_at is None:
+                model.switch_secret_regenerated_at = now
+        if rows:
+            self._session.flush()
+        return len(rows)
+
     # ------------------------------------------------------------ internal --
     def _fresh(self, voucher_id: int) -> Voucher:
         model = self._session.execute(
@@ -1420,6 +1548,25 @@ def _to_entity(model: VoucherModel) -> Voucher:
             )
         except Exception:  # noqa: BLE001 - legacy/corrupt row; regenerate below
             radius_password = None
+    switch_secret = None
+    if model.switch_secret_enc:
+        try:
+            switch_secret = get_secret_box().decrypt(model.switch_secret_enc)
+        except Exception:  # noqa: BLE001 - fall back to legacy plaintext
+            switch_secret = None
+    if not switch_secret and model.switch_secret:
+        switch_secret = str(model.switch_secret)
+    if switch_secret:
+        switch_secret = switch_secret.strip().upper()
+    else:
+        # Legacy row that missed the SQL backfill: generate now so the row is
+        # immediately usable. The owner of the transaction (admin request,
+        # switch handler, claim, ...) persists the encrypted value on commit.
+        switch_secret = generate_switch_secret()
+        model.switch_secret_enc = get_secret_box().encrypt(switch_secret)
+        model.switch_secret = ""
+        if model.switch_secret_regenerated_at is None:
+            model.switch_secret_regenerated_at = utcnow()
     return Voucher(
         id=model.id,
         code=VoucherCode(model.code),
@@ -1485,6 +1632,14 @@ def _to_entity(model: VoucherModel) -> Voucher:
         voided_at=model.voided_at,
         expires_at=model.expires_at,
         last_switched_at=getattr(model, "last_switched_at", None),
+        switch_secret=switch_secret,
+        switch_secret_regenerated_at=getattr(
+            model, "switch_secret_regenerated_at", None
+        ),
+        switch_failed_attempts=int(
+            getattr(model, "switch_failed_attempts", 0) or 0
+        ),
+        switch_locked_until=getattr(model, "switch_locked_until", None),
         expired_at=model.expired_at,
         created_at=model.created_at,
         updated_at=model.updated_at,

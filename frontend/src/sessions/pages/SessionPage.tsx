@@ -52,7 +52,10 @@ export function SessionPage() {
 
   return (
     <section aria-labelledby="session-heading">
-      <h1 id="session-heading" className={`m-0 ${styles.text.h2}`}>
+      <h1
+        id="session-heading"
+        className="m-0 text-[22px] md:text-[27px] xl:text-[27px] font-bold font-display text-white"
+      >
         {session?.status === 'EXPIRED'
           ? 'Your session has ended'
           : session?.status === 'HIDDEN'

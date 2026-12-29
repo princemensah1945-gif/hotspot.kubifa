@@ -243,13 +243,17 @@ export function BranchPortalPage() {
     setIsSwitching(false)
   }
 
-  async function handleSwitchDevice(voucherCode: string) {
+  async function handleSwitchDevice(
+    voucherCode: string,
+    switchSecret: string,
+  ) {
     if (!portalToken || isSwitching) return
     setSwitchError(null)
     setIsSwitching(true)
     try {
       const result = await publicVoucherService.switchDevice({
         voucher_code: voucherCode,
+        switch_secret: switchSecret,
         portal_token: portalToken,
       })
       if (!result.handoff_token) {
@@ -376,7 +380,10 @@ export function BranchPortalPage() {
 
   return (
     <section aria-labelledby="bundles-heading">
-      <h1 id="bundles-heading" className={`m-0 ${styles.text.h2}`}>
+      <h1
+        id="bundles-heading"
+        className="m-0 text-[22px] md:text-[27px] xl:text-[27px] font-bold font-display text-white"
+      >
         Available Access Bundles
       </h1>
 
@@ -384,26 +391,22 @@ export function BranchPortalPage() {
         href="https://data.kubifa.com"
         target="_blank"
         rel="noreferrer noopener"
-        className="group relative mt-5 block overflow-hidden rounded-2xl border border-[var(--text)] bg-black text-white shadow-sm"
+        className="group relative mt-5 block overflow-hidden rounded-2xl bg-black text-white shadow-sm"
       >
         <img
           src="/data-kubifa-banner.png"
           alt="Kubifa data bundles"
-          className="h-56 w-full object-cover object-top opacity-70 transition duration-300 group-hover:scale-[1.03] sm:h-64"
+          className="h-72 md:h-72 xl:h-80 w-full object-cover object-top opacity-70 transition duration-300 group-hover:scale-[1.03]"
         />
         <span className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/60 to-transparent" />
         <span className="absolute inset-0 flex flex-col justify-center gap-1 px-5 py-4 sm:px-7">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-400">
-            Kubifa Data
-          </span>
-          <span className="text-lg font-extrabold leading-tight text-white sm:text-2xl">
+          <span className={` ${styles.text.h1} !text-white !text-[30px] md:!text-[40px]  xl:!text-[54px]`}>
             Buy your telecom data from here
           </span>
-          <span className="text-xs text-neutral-300 sm:text-sm">
-            MTN &middot; Telecel &middot; AT &mdash; instant delivery at
-            data.kubifa.com
+          <span className={`!text-white/70 ${styles.text.hint} !text-[13px] md:!text-[14px] xl:!text-[20px]`}>
+            MTN &middot; Telecel &middot; AT &mdash; instant delivery
           </span>
-          <span className="mt-2 inline-flex w-fit items-center gap-1 rounded-full bg-[#facc15] px-3 py-1.5 text-xs font-bold text-black">
+          <span className={`mt-2 inline-flex w-fit items-center gap-1 rounded-full bg-[#facc15] px-3 py-1.5 font-bold text-black ${styles.text.hint} !text-[12px] md:!text-[14px] xl:!text-[18px]`}>
             Visit data.kubifa.com &rarr;
           </span>
         </span>
@@ -414,6 +417,7 @@ export function BranchPortalPage() {
         <VoucherCard
           portalToken={portalToken}
           onSwitchRequired={handleSwitchRequired}
+          variant="dark"
         />
         {portalToken ? (
           <VoucherSwitchCard
@@ -422,6 +426,11 @@ export function BranchPortalPage() {
             isSwitching={isSwitching}
             error={switchError}
             onSwitch={handleSwitchDevice}
+            onClose={() => {
+              if (isSwitching) return
+              setSwitchInfo(null)
+              setSwitchError(null)
+            }}
           />
         ) : null}
 
@@ -447,6 +456,7 @@ export function BranchPortalPage() {
                 onBuy={openCheckout}
                 isBuying={buyingPlanId === plan.id}
                 canBuy={Boolean(portalToken) && !isContextLoading}
+                variant="dark"
               />
             ))}
           </ul>
@@ -495,6 +505,7 @@ export function BranchPortalPage() {
           }}
           isBusy={paymentState === 'pending' || paymentState === 'connecting'}
           panelClassName="max-w-md"
+          variant="dark"
         >
           <div className="grid gap-4">
             {paymentState === 'error' ? (
@@ -504,7 +515,7 @@ export function BranchPortalPage() {
                 </p>
                 <button
                   type="button"
-                  className={styles.button.primary}
+                  className={`inline-flex w-full items-center justify-center rounded-xl px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white disabled:cursor-not-allowed disabled:opacity-50 ${styles.bg.glass}`}
                   onClick={() => {
                     clearPendingPayment()
                     setPaymentState('idle')
@@ -515,7 +526,7 @@ export function BranchPortalPage() {
                 </button>
               </>
             ) : (
-              <p className={`m-0 ${styles.text.hint}`}>
+              <p className={`m-0 !text-white/70 ${styles.text.hint}`}>
                 {paymentState === 'connecting'
                   ? 'Payment confirmed. Connecting this device to the hotspot...'
                   : paymentState === 'done'
