@@ -8,10 +8,12 @@ read from the routers.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.shared.clock import utcnow
 from app.sessions.application.usage.voucher_usage_service import (
     VoucherUsageService,
 )
@@ -72,6 +74,7 @@ class SqlAlchemySessionRepository(SessionRepository):
             select(
                 VoucherDeviceBindingModel.voucher_id,
                 VoucherDeviceBindingModel.mac_address,
+                VoucherDeviceBindingModel.bound_at,
             )
             .where(
                 VoucherDeviceBindingModel.state == "ACTIVE",
@@ -82,16 +85,23 @@ class SqlAlchemySessionRepository(SessionRepository):
                 VoucherDeviceBindingModel.id.desc(),
             )
         ).all()
-        binding_by_mac: dict[str, int] = {}
+        binding_candidates: dict[str, list[tuple[int, datetime | None]]] = {}
+        bound_voucher_ids: set[int] = set()
         for row in binding_rows:
             mac = normalise_mac(row.mac_address)
-            if mac and mac not in binding_by_mac:
-                binding_by_mac[mac] = int(row.voucher_id)
-        bound_voucher_ids = sorted(set(binding_by_mac.values()))
+            if not mac:
+                continue
+            voucher_id = int(row.voucher_id)
+            binding_candidates.setdefault(mac, []).append(
+                (voucher_id, row.bound_at)
+            )
+            bound_voucher_ids.add(voucher_id)
 
         conditions = [func.upper(vouchers.c.mac_address).in_(macs)]
         if bound_voucher_ids:
-            conditions.append(vouchers.c.id.in_(bound_voucher_ids))
+            conditions.append(
+                vouchers.c.id.in_(sorted(bound_voucher_ids))
+            )
         statement = (
             select(
                 vouchers.c.id,
@@ -103,6 +113,9 @@ class SqlAlchemySessionRepository(SessionRepository):
                 vouchers.c.status,
                 vouchers.c.used_at,
                 vouchers.c.expires_at,
+                vouchers.c.trial_expires_at,
+                vouchers.c.plan_type,
+                vouchers.c.last_switched_at,
                 vouchers.c.duration,
                 vouchers.c.billing_cycle,
                 vouchers.c.expiry_days,
@@ -119,6 +132,28 @@ class SqlAlchemySessionRepository(SessionRepository):
         )
         rows = self._session.execute(statement).all()
         rows_by_id = {int(row.id): row for row in rows}
+
+        # All ACTIVE binding MACs per voucher are needed to know whether a
+        # legacy `vouchers.mac_address` alias is stale for that voucher.
+        binding_macs_by_voucher: dict[int, set[str]] = {}
+        if bound_voucher_ids:
+            all_binding_rows = self._session.execute(
+                select(
+                    VoucherDeviceBindingModel.voucher_id,
+                    VoucherDeviceBindingModel.mac_address,
+                ).where(
+                    VoucherDeviceBindingModel.state == "ACTIVE",
+                    VoucherDeviceBindingModel.voucher_id.in_(
+                        sorted(bound_voucher_ids)
+                    ),
+                )
+            ).all()
+            for binding in all_binding_rows:
+                mac = normalise_mac(binding.mac_address)
+                if mac:
+                    binding_macs_by_voucher.setdefault(
+                        int(binding.voucher_id), set()
+                    ).add(mac)
 
         # One canonical snapshot per voucher: resolves every RADIUS username
         # form once and serves both admin Live Sessions and the customer
@@ -191,19 +226,20 @@ class SqlAlchemySessionRepository(SessionRepository):
                 fup_throttled_at=row.fup_throttled_at,
             )
 
-        lookups: dict[str, VoucherLookup] = {}
-        for mac, voucher_id in binding_by_mac.items():
-            row = rows_by_id.get(voucher_id)
-            if row is not None:
-                lookups[mac] = build_lookup(row, mac)
-
-        binding_macs_by_voucher: dict[int, set[str]] = {}
-        for mac, voucher_id in binding_by_mac.items():
-            binding_macs_by_voucher.setdefault(voucher_id, set()).add(mac)
+        candidates_by_mac: dict[
+            str, list[tuple[object, datetime | None]]
+        ] = {}
+        for mac, items in binding_candidates.items():
+            for voucher_id, bound_at in items:
+                row = rows_by_id.get(voucher_id)
+                if row is not None:
+                    candidates_by_mac.setdefault(mac, []).append(
+                        (row, bound_at)
+                    )
 
         for row in rows:
             legacy_mac = normalise_mac(row.mac_address)
-            if legacy_mac is None or legacy_mac in lookups:
+            if legacy_mac is None or legacy_mac not in macs:
                 continue
             voucher_id = int(row.id)
             voucher_binding_macs = binding_macs_by_voucher.get(voucher_id)
@@ -211,8 +247,55 @@ class SqlAlchemySessionRepository(SessionRepository):
                 # Active bindings are authoritative; do not resurrect a stale
                 # legacy alias once other bindings exist.
                 continue
-            lookups[legacy_mac] = build_lookup(row, legacy_mac)
+            candidates_by_mac.setdefault(legacy_mac, []).append((row, None))
 
-        # Preserve the most-recent-voucher-matches-MAC semantics for legacy
-        # rows when multiple vouchers share the same MAC alias.
+        now = utcnow()
+
+        def _naive_utc(value: datetime | None) -> datetime:
+            if value is None:
+                return datetime.min
+            if value.tzinfo is not None:
+                return value.astimezone(UTC).replace(tzinfo=None)
+            return value
+
+        def score(candidate: tuple[object, datetime | None]) -> tuple:
+            row, bound_at = candidate
+            status = str(
+                getattr(row.status, "value", row.status) or ""
+            ).upper()
+            plan_type = str(
+                getattr(row.plan_type, "value", row.plan_type) or ""
+            ).upper()
+            deadline = _naive_utc(
+                row.trial_expires_at
+                if plan_type == "FREE_TRIAL"
+                and row.trial_expires_at is not None
+                else row.expires_at
+            )
+            time_expired = deadline != datetime.min and deadline <= now
+            if status in ("EXPIRED", "VOID"):
+                tier = 0
+            elif status in ("USED", "IN_USE") and not time_expired:
+                tier = 2
+            elif status in ("USED", "IN_USE"):
+                tier = 1
+            else:
+                tier = 1
+            return (
+                tier,
+                _naive_utc(row.last_switched_at),
+                _naive_utc(bound_at),
+                _naive_utc(row.used_at),
+                int(row.id),
+            )
+
+        # A MAC can briefly have both active bindings (old trial + switched
+        # paid voucher). Prefer a live/non-terminal voucher and the most recent
+        # explicit switch/binding over a superseded or expired trial.
+        lookups: dict[str, VoucherLookup] = {}
+        for mac, candidates in candidates_by_mac.items():
+            if not candidates:
+                continue
+            row, _bound_at = max(candidates, key=score)
+            lookups[mac] = build_lookup(row, mac)
         return lookups

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 
 import { Table, type TableColumn } from '@/core/ui/table'
 import { StatusBadge, type StatusTone } from '@/core/ui/status'
-import { SourceBadge } from '@/core/ui/source'
+import { SourceBadge, pillClass } from '@/core/ui/source'
 import { styles } from '@/core/global_theme/styles'
 import {
   formatDateTime,
@@ -18,6 +18,7 @@ const STATUS_TONES: Record<LedgerStatus, StatusTone> = {
   SUCCESS: 'active',
   FAILED: 'danger',
   ALREADY_ACTIVE: 'unknown',
+  SWITCHED: 'pending',
 }
 
 const STATUS_LABELS: Record<LedgerStatus, string> = {
@@ -25,6 +26,7 @@ const STATUS_LABELS: Record<LedgerStatus, string> = {
   SUCCESS: 'Success',
   FAILED: 'Failed',
   ALREADY_ACTIVE: 'Already active',
+  SWITCHED: 'Switched',
 }
 
 function detail(item: LedgerEntry): string {
@@ -109,12 +111,19 @@ export function LedgerTable({
     {
       key: 'status',
       header: 'Status',
-      render: (item) => (
-        <StatusBadge
-          label={STATUS_LABELS[item.status] ?? item.status}
-          tone={STATUS_TONES[item.status] ?? 'unknown'}
-        />
-      ),
+      render: (item) => {
+        const label = STATUS_LABELS[item.status] ?? item.status
+        if (item.status === 'SWITCHED') {
+          // Exact VOUCHER pill geometry/typography with amber (pending) colors.
+          return <span className={pillClass('voucher')}>{label}</span>
+        }
+        return (
+          <StatusBadge
+            label={label}
+            tone={STATUS_TONES[item.status] ?? 'unknown'}
+          />
+        )
+      },
     },
     {
       key: 'detail',

@@ -8,7 +8,6 @@ The voucher is bound to its MAC at RADIUS (`Calling-Station-Id`) and
     dynamic queue for the user, and the parent queue nests it under the branch
     PCQ queue (no separate root-level per-device queue);
   * a forwarded-TTL drop rule to block NATed/tethered clients;
-  * a per-MAC firewall connection limit;
   * a DHCP-forward guard.
 """
 
@@ -49,11 +48,9 @@ class RouteroSAntiTethering:
         # device's unbind would otherwise remove another device's rule.
         if shared <= 1:
             ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:ttl"
-            conn_comment = f"hotspot.kubifa-tether:{voucher_code}:conn"
             dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:dhcp"
         else:
             ttl_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:ttl"
-            conn_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:conn"
             dhcp_comment = f"hotspot.kubifa-tether:{voucher_code}:{mac}:dhcp"
         # `rate_limit` / `client_ip` stay accepted for the caller's sake but
         # are no longer turned into a root-level `device-*` queue: the RADIUS
@@ -89,15 +86,6 @@ class RouteroSAntiTethering:
                         },
                     ),
                     (
-                        conn_comment,
-                        {
-                            "chain": "forward",
-                            "src-mac-address": mac,
-                            "connection-limit": f"{shared},32",
-                            "action": "reject",
-                        },
-                    ),
-                    (
                         dhcp_comment,
                         {
                             "chain": "forward",
@@ -120,7 +108,7 @@ class RouteroSAntiTethering:
                     profile=profile,
                     shared=shared,
                     parent_queue=parent_queue,
-                    comments=(ttl_comment, conn_comment, dhcp_comment),
+                    comments=(ttl_comment, dhcp_comment),
                 ):
                     applied = True
             except Exception:  # noqa: BLE001 - router hooks are best-effort
@@ -167,10 +155,8 @@ class RouteroSAntiTethering:
         mac = str(mac_address or "").strip().upper()
         comments = (
             f"hotspot.kubifa-tether:{voucher_code}:{mac}:ttl",
-            f"hotspot.kubifa-tether:{voucher_code}:{mac}:conn",
             f"hotspot.kubifa-tether:{voucher_code}:{mac}:dhcp",
             f"hotspot.kubifa-tether:{voucher_code}:ttl",
-            f"hotspot.kubifa-tether:{voucher_code}:conn",
             f"hotspot.kubifa-tether:{voucher_code}:dhcp",
         )
         # Old single-device comment shape is also removed when present; for

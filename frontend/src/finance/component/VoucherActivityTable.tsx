@@ -14,12 +14,14 @@ const RESULT_TONES: Record<VoucherResult, StatusTone> = {
   SUCCESS: 'active',
   FAILED: 'danger',
   ALREADY_ACTIVE: 'unknown',
+  SWITCHED: 'pending',
 }
 
 const RESULT_LABELS: Record<VoucherResult, string> = {
   SUCCESS: 'Success',
   FAILED: 'Failed',
   ALREADY_ACTIVE: 'Already active',
+  SWITCHED: 'Switched',
 }
 
 function channelLabel(channel: VoucherTransaction['channel']): string {

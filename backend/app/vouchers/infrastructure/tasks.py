@@ -482,6 +482,13 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                         VoucherModel.trial_expires_at.is_not(None),
                         VoucherModel.trial_expires_at <= now,
                         or_(
+                            # Never expire before the voucher's actual hard
+                            # expiry window has elapsed (guards against a stale
+                            # trial_expires_at from an earlier claim/backfill).
+                            VoucherModel.expires_at.is_(None),
+                            VoucherModel.expires_at <= now,
+                        ),
+                        or_(
                             # First handling of an expired trial.
                             VoucherModel.deactivated_at.is_(None),
                             # CHARGE window elapsed (charge did not settle).
@@ -1737,9 +1744,14 @@ def _sync_radius_window(
     expires_at: Any,
     remaining_bytes: int | None = None,
 ) -> None:
-    """Keep the RADIUS reply aligned with the remaining entitlement window."""
-    if remaining_seconds is not None:
-        value = str(max(0, int(remaining_seconds)))
+    """Keep the RADIUS reply aligned with the remaining entitlement window.
+
+    Only finite positive windows are written: an exhausted voucher is retired
+    by the expiry sweep, and writing `Session-Timeout = 0` on a still-active
+    trial would cut its RADIUS session/reauth off without marking it expired.
+    """
+    if remaining_seconds is not None and int(remaining_seconds) > 0:
+        value = str(max(1, int(remaining_seconds)))
         result = session.execute(
             update(RadReplyModel)
             .where(

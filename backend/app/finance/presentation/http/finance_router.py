@@ -67,9 +67,11 @@ router = APIRouter(
 
 StatusFilter = Literal["PENDING", "SUCCESS", "FAILED"]
 PeriodName = Literal["today", "week", "month", "custom"]
-VoucherResult = Literal["SUCCESS", "FAILED", "ALREADY_ACTIVE"]
+VoucherResult = Literal["SUCCESS", "FAILED", "ALREADY_ACTIVE", "SWITCHED"]
 VoucherChannel = Literal["ONLINE", "MANUAL"]
-LedgerStatus = Literal["PENDING", "SUCCESS", "FAILED", "ALREADY_ACTIVE"]
+LedgerStatus = Literal[
+    "PENDING", "SUCCESS", "FAILED", "ALREADY_ACTIVE", "SWITCHED"
+]
 
 
 # ------------------------------------------------------------ composition ---
@@ -284,7 +286,7 @@ def list_ledger(
     )
     voucher_result = (
         status_filter
-        if status_filter in {"SUCCESS", "FAILED", "ALREADY_ACTIVE"}
+        if status_filter in {"SUCCESS", "FAILED", "ALREADY_ACTIVE", "SWITCHED"}
         else None
     )
 

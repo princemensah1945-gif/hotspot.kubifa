@@ -61,7 +61,7 @@ export interface FinanceMetricsParams {
   endDate?: string
 }
 
-export type VoucherResult = 'SUCCESS' | 'FAILED' | 'ALREADY_ACTIVE'
+export type VoucherResult = 'SUCCESS' | 'FAILED' | 'ALREADY_ACTIVE' | 'SWITCHED'
 export type VoucherChannel = 'ONLINE' | 'MANUAL'
 
 export interface VoucherTransaction {
@@ -97,7 +97,12 @@ export interface VoucherTransactionListParams {
 }
 
 export type LedgerSource = 'EXPRESSPAY' | 'VOUCHER'
-export type LedgerStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'ALREADY_ACTIVE'
+export type LedgerStatus =
+  | 'PENDING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'ALREADY_ACTIVE'
+  | 'SWITCHED'
 
 /** One row of the global ledger: a MoMo payment or a voucher attempt. */
 export interface LedgerEntry {
