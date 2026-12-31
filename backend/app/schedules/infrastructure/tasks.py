@@ -25,19 +25,18 @@ def purge_task_run_logs(
     """Mark stale STARTED rows failed and delete task logs past retention."""
 
     settings = get_settings()
-    retention_days = (
-        settings.task_run_log_retention_days
-        if days is None
-        else max(0, int(days))
-    )
-    if retention_days <= 0:
-        logger.info("Task-run log retention disabled (days=%s)", retention_days)
-        return {
-            "days": retention_days,
-            "deleted": 0,
-            "stale_marked": 0,
-            "skipped": True,
-        }
+    if days is None:
+        retention_days = settings.task_run_log_retention_days
+        if retention_days <= 0:
+            logger.info("Task-run log retention disabled (days=%s)", retention_days)
+            return {
+                "days": retention_days,
+                "deleted": 0,
+                "stale_marked": 0,
+                "skipped": True,
+            }
+    else:
+        retention_days = max(0, int(days))
 
     now = utcnow()
     stale_cutoff = now - timedelta(seconds=int(settings.task_run_stale_seconds))
@@ -45,7 +44,18 @@ def purge_task_run_logs(
     with session_scope() as session:
         repository = SqlAlchemyTaskRunLogRepository(session)
         stale_marked = repository.mark_stale_started(stale_cutoff)
-        deleted = repository.purge_before(cutoff)
+        if retention_days == 0:
+            current_task_id = str(
+                getattr(self.request, "id", "") or ""
+            ) or None
+            try:
+                deleted = repository.purge_before(
+                    cutoff, exclude_task_id=current_task_id
+                )
+            except TypeError:
+                deleted = repository.purge_before(cutoff)
+        else:
+            deleted = repository.purge_before(cutoff)
 
     logger.info(
         "Task-run logs: deleted %s row(s) older than %s; marked %s stale",

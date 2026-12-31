@@ -140,7 +140,10 @@ def _queue_scheduled_task(
     if force and supports_force_run(task_name):
         if task_name == "vouchers.purge_expired":
             task_kwargs = {"cutoff_days": 0, "void_cutoff_days": 0}
-        elif task_name == "alerts.purge_incident_log":
+        elif task_name in (
+            "alerts.purge_incident_log",
+            "schedules.purge_task_run_logs",
+        ):
             task_kwargs = {"days": 0}
     send_kwargs: dict[str, object] = {
         "queue": definition.queue or None,

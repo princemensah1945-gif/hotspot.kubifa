@@ -11,6 +11,7 @@ FORCE_RUN_TASKS: frozenset[str] = frozenset(
     {
         "vouchers.purge_expired",
         "alerts.purge_incident_log",
+        "schedules.purge_task_run_logs",
     }
 )
 

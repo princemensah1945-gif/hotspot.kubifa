@@ -157,11 +157,17 @@ class SqlAlchemyTaskRunLogRepository:
         self._session.flush()
         return int(result.rowcount or 0)
 
-    def purge_before(self, cutoff: datetime) -> int:
+    def purge_before(
+        self,
+        cutoff: datetime,
+        *,
+        exclude_task_id: str | None = None,
+    ) -> int:
+        filters = [TaskRunLogModel.started_at < cutoff]
+        if exclude_task_id:
+            filters.append(TaskRunLogModel.task_id != exclude_task_id)
         result = self._session.execute(
-            delete(TaskRunLogModel).where(
-                TaskRunLogModel.started_at < cutoff
-            )
+            delete(TaskRunLogModel).where(*filters)
         )
         self._session.flush()
         return int(result.rowcount or 0)
