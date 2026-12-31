@@ -16,7 +16,10 @@ from app.core.config import get_settings
 from app.schedules.application.queries.get_schedules_overview import (
     GetSchedulesOverviewHandler,
 )
-from app.schedules.application.schedule_catalog import build_schedule_catalog
+from app.schedules.application.schedule_catalog import (
+    build_schedule_catalog,
+    supports_force_run,
+)
 from app.schedules.infrastructure.persistence.sqlalchemy.task_run_repo import (
     SqlAlchemyTaskRunLogRepository,
 )
@@ -57,6 +60,7 @@ class StaticScheduleResponse(BaseModel):
     duration_ms: int | None
     status: ScheduleStatusName
     safe_summary_or_error: str | None
+    supports_force: bool = False
 
 
 class TaskExecutionEventResponse(BaseModel):
@@ -87,6 +91,7 @@ class RunScheduleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     task_name: str = Field(min_length=1, max_length=128)
+    force: bool = False
 
 
 class RunScheduleResponse(BaseModel):
@@ -94,6 +99,7 @@ class RunScheduleResponse(BaseModel):
     task_name: str
     task_id: str
     queue: str
+    force: bool = False
     message: str
 
 
@@ -107,7 +113,12 @@ def _schedule_catalog() -> list:
     )
 
 
-def _queue_scheduled_task(task_name: str, admin: AdminUser) -> RunScheduleResponse:
+def _queue_scheduled_task(
+    task_name: str,
+    admin: AdminUser,
+    *,
+    force: bool = False,
+) -> RunScheduleResponse:
     definition = next(
         (
             item
@@ -125,12 +136,20 @@ def _queue_scheduled_task(task_name: str, admin: AdminUser) -> RunScheduleRespon
     admin_id = getattr(admin, "id", None)
     if admin_id is not None:
         headers["triggered_by_admin_id"] = str(admin_id)
+    task_kwargs: dict[str, object] = {}
+    if force and supports_force_run(task_name):
+        if task_name == "vouchers.purge_expired":
+            task_kwargs = {"cutoff_days": 0, "void_cutoff_days": 0}
+        elif task_name == "alerts.purge_incident_log":
+            task_kwargs = {"days": 0}
+    send_kwargs: dict[str, object] = {
+        "queue": definition.queue or None,
+        "headers": headers,
+    }
+    if task_kwargs:
+        send_kwargs["kwargs"] = task_kwargs
     try:
-        result = celery.send_task(
-            task_name,
-            queue=definition.queue or None,
-            headers=headers,
-        )
+        result = celery.send_task(task_name, **send_kwargs)
     except Exception as exc:  # noqa: BLE001 - broker unavailable
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -141,7 +160,12 @@ def _queue_scheduled_task(task_name: str, admin: AdminUser) -> RunScheduleRespon
         task_name=task_name,
         task_id=task_id,
         queue=definition.queue,
-        message=f"{task_name} queued for immediate execution.",
+        force=bool(force and supports_force_run(task_name)),
+        message=(
+            f"{task_name} queued for forced execution (retention override)."
+            if force and supports_force_run(task_name)
+            else f"{task_name} queued for immediate execution."
+        ),
     )
 
 
@@ -182,7 +206,9 @@ def run_schedule(
     payload: RunScheduleRequest,
     admin: AdminUser = Depends(get_current_admin),
 ) -> RunScheduleResponse:
-    return _queue_scheduled_task(payload.task_name, admin)
+    return _queue_scheduled_task(
+        payload.task_name, admin, force=payload.force
+    )
 
 
 @router.post(
@@ -193,6 +219,7 @@ def run_schedule(
 )
 def run_schedule_by_path(
     task_name: str,
+    force: bool = Query(default=False),
     admin: AdminUser = Depends(get_current_admin),
 ) -> RunScheduleResponse:
-    return _queue_scheduled_task(task_name, admin)
+    return _queue_scheduled_task(task_name, admin, force=force)

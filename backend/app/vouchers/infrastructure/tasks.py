@@ -1868,6 +1868,7 @@ def purge_expired(
     self,  # noqa: ANN001
     dry_run: bool = False,
     cutoff_days: int | None = None,
+    void_cutoff_days: int | None = None,
 ) -> dict[str, Any]:
     """Nightly retention purge for terminally EXPIRED vouchers.
 
@@ -1902,10 +1903,14 @@ def purge_expired(
     try:
         now = utcnow()
         cutoff = now - timedelta(days=days)
-        void_days = int(settings.voucher_void_retention_days)
-        void_cutoff = (
-            now - timedelta(days=void_days) if void_days > 0 else None
-        )
+        if void_cutoff_days is None:
+            void_days = int(settings.voucher_void_retention_days)
+            void_cutoff = (
+                now - timedelta(days=void_days) if void_days > 0 else None
+            )
+        else:
+            void_days = max(0, int(void_cutoff_days))
+            void_cutoff = now - timedelta(days=void_days)
         stale_before = now - _STALE_ARTIFACT_AGE
 
         with session_scope() as session:

@@ -7,7 +7,10 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.schedules.application.schedule_catalog import ScheduleDefinition
+from app.schedules.application.schedule_catalog import (
+    ScheduleDefinition,
+    supports_force_run,
+)
 from app.schedules.application.task_run_sanitizer import format_summary
 from app.schedules.domain.entities.task_run import (
     STATUS_FAILURE,
@@ -107,6 +110,9 @@ class GetSchedulesOverviewHandler:
                     "status": run.status if run else NEVER,
                     "safe_summary_or_error": (
                         _safe_summary_or_error(run) if run else None
+                    ),
+                    "supports_force": supports_force_run(
+                        definition.task_name
                     ),
                 }
             )

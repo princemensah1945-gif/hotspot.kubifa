@@ -7,6 +7,19 @@ from datetime import timedelta
 from fnmatch import fnmatchcase
 from typing import Any
 
+FORCE_RUN_TASKS: frozenset[str] = frozenset(
+    {
+        "vouchers.purge_expired",
+        "alerts.purge_incident_log",
+    }
+)
+
+
+def supports_force_run(task_name: str) -> bool:
+    """Retention purges accept a force override (ignore cutoff days)."""
+    return task_name in FORCE_RUN_TASKS
+
+
 TASK_DESCRIPTIONS: dict[str, str] = {
     "finance.reconcile_pending_transactions": "Reconcile pending ExpressPay payments",
     "finance.retry_fulfillments": "Retry unfulfilled voucher provisioning",

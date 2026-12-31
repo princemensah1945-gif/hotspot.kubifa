@@ -31,12 +31,18 @@ logger = logging.getLogger(__name__)
 
 
 @celery.task(name="alerts.purge_incident_log", bind=True, max_retries=0)
-def purge_incident_log(self) -> dict[str, Any]:  # noqa: ANN001
+def purge_incident_log(
+    self,  # noqa: ANN001
+    days: int | None = None,
+) -> dict[str, Any]:
     """Delete closed incidents older than the configured retention window."""
-    days = get_settings().alert_log_retention_days
-    if days <= 0:
-        logger.info("Incident-log retention disabled (days=%s)", days)
-        return {"days": days, "deleted": 0, "skipped": True}
+    if days is None:
+        days = get_settings().alert_log_retention_days
+        if days <= 0:
+            logger.info("Incident-log retention disabled (days=%s)", days)
+            return {"days": days, "deleted": 0, "skipped": True}
+    else:
+        days = max(0, int(days))
 
     cutoff = utcnow() - timedelta(days=days)
     with session_scope() as session:

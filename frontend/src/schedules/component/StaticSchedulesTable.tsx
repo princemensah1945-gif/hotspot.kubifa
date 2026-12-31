@@ -1,6 +1,6 @@
 /** Read-only table of all static beat schedules joined with latest runs. */
 
-import { ChevronLeft, ChevronRight, Play } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Play, Zap } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { styles } from '@/core/global_theme/styles'
@@ -23,6 +23,7 @@ export interface StaticSchedulesTableProps {
   isLoading?: boolean
   runningTask?: string | null
   onRun?: (row: StaticScheduleRow) => void
+  onForceRun?: (row: StaticScheduleRow) => void
 }
 
 function toneForStatus(status: ScheduleStatus): StatusTone {
@@ -50,6 +51,7 @@ export function StaticSchedulesTable({
   isLoading = false,
   runningTask = null,
   onRun,
+  onForceRun,
 }: StaticSchedulesTableProps) {
   const [page, setPage] = useState(1)
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
@@ -136,8 +138,8 @@ export function StaticSchedulesTable({
     {
       key: 'summary',
       header: 'Safe Summary / Error',
-      headerClassName: 'w-[24%]',
-      className: 'w-[24%]',
+      headerClassName: 'w-[23%]',
+      className: 'w-[23%]',
       render: (row) => (
         <span className={`m-0 mt-1 break-words ${styles.table.cellMuted}`}>
           {summaryForRow(row)}
@@ -147,8 +149,8 @@ export function StaticSchedulesTable({
     {
       key: 'actions',
       header: 'Actions',
-      headerClassName: 'w-[8%] text-right',
-      className: 'w-[8%] text-right',
+      headerClassName: 'w-[9%] text-right',
+      className: 'w-[9%] text-right',
       render: (row) => {
         const isRunning = runningTask === row.task_name
         return (
@@ -164,6 +166,19 @@ export function StaticSchedulesTable({
               disabled={!onRun || isRunning}
               onClick={() => onRun?.(row)}
             />
+            {row.supports_force ? (
+              <ActionIconButton
+                icon={Zap}
+                label={
+                  isRunning
+                    ? `Queueing ${row.task_name} force purge...`
+                    : `Force run ${row.task_name} (ignore retention window)`
+                }
+                tone="delete"
+                disabled={!onForceRun || isRunning}
+                onClick={() => onForceRun?.(row)}
+              />
+            ) : null}
           </TableActions>
         )
       },

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 
 import { styles } from '@/core/global_theme/styles'
+import { ScheduleForceRunModal } from '@/schedules/component/ScheduleForceRunModal'
 import { SchedulesKpiStrip } from '@/schedules/component/SchedulesKpiStrip'
 import { StaticSchedulesTable } from '@/schedules/component/StaticSchedulesTable'
 import { TaskExecutionStream } from '@/schedules/component/TaskExecutionStream'
@@ -17,26 +18,48 @@ import {
 export function SchedulesLogsPage() {
   const [statusFilter, setStatusFilter] = useState<TaskRunStatus | null>(null)
   const [runningTask, setRunningTask] = useState<string | null>(null)
+  const [forceTarget, setForceTarget] = useState<StaticScheduleRow | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const { data, isLoading, error, refresh } = useSchedulesOverview(statusFilter)
 
-  async function handleRun(row: StaticScheduleRow) {
-    if (runningTask) return
+  async function executeRun(
+    row: StaticScheduleRow,
+    force: boolean,
+  ): Promise<boolean> {
+    if (runningTask) return false
     setRunningTask(row.task_name)
     setActionError(null)
     setActionNotice(null)
     try {
-      const result = await scheduleService.runSchedule(row.task_name)
+      const result = await scheduleService.runSchedule(row.task_name, force)
       setActionNotice(
         result.message || `${row.task_name} queued for immediate execution.`,
       )
       await refresh()
+      return true
     } catch (caught: unknown) {
       setActionError(scheduleErrorMessage(caught))
+      return false
     } finally {
       setRunningTask(null)
     }
+  }
+
+  function handleRun(row: StaticScheduleRow) {
+    void executeRun(row, false)
+  }
+
+  function handleForceRun(row: StaticScheduleRow) {
+    setActionError(null)
+    setActionNotice(null)
+    setForceTarget(row)
+  }
+
+  async function handleConfirmForceRun() {
+    if (!forceTarget) return
+    const ok = await executeRun(forceTarget, true)
+    if (ok) setForceTarget(null)
   }
 
   return (
@@ -95,8 +118,24 @@ export function SchedulesLogsPage() {
           isLoading={isLoading}
           runningTask={runningTask}
           onRun={handleRun}
+          onForceRun={handleForceRun}
         />
       </section>
+
+      <ScheduleForceRunModal
+        open={forceTarget !== null}
+        row={forceTarget}
+        isBusy={
+          forceTarget !== null && runningTask === forceTarget.task_name
+        }
+        error={actionError}
+        onClose={() => {
+          if (!runningTask) setForceTarget(null)
+        }}
+        onConfirm={() => {
+          void handleConfirmForceRun()
+        }}
+      />
     </div>
   )
 }

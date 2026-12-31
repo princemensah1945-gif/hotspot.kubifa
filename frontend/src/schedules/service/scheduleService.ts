@@ -28,6 +28,7 @@ export interface StaticScheduleRow {
   duration_ms: number | null
   status: ScheduleStatus
   safe_summary_or_error: string | null
+  supports_force: boolean
 }
 
 export interface TaskExecutionEvent {
@@ -55,6 +56,7 @@ export interface ScheduleRunResult {
   task_name: string
   task_id: string
   queue: string
+  force: boolean
   message: string
 }
 
@@ -80,10 +82,13 @@ export const scheduleService = {
     )
   },
 
-  runSchedule(taskName: string): Promise<ScheduleRunResult> {
+  runSchedule(
+    taskName: string,
+    force = false,
+  ): Promise<ScheduleRunResult> {
     return apiFetch<ScheduleRunResult>('/schedules/run', {
       method: 'POST',
-      body: { task_name: taskName },
+      body: { task_name: taskName, force },
     })
   },
 }
