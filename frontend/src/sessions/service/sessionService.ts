@@ -26,6 +26,7 @@ export interface LiveSession {
   ip: string | null
   hostname: string | null
   username: string | null
+  comment: string | null
   display_name: string
   connected: string | null
   bytes_in: number

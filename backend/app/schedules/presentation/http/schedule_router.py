@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
+from app.admin.models import AdminUser
 from app.celery.celery import celery
 from app.core.config import get_settings
 from app.schedules.application.queries.get_schedules_overview import (
@@ -82,6 +83,68 @@ class SchedulesOverviewResponse(BaseModel):
     stream: list[TaskExecutionEventResponse]
 
 
+class RunScheduleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    task_name: str = Field(min_length=1, max_length=128)
+
+
+class RunScheduleResponse(BaseModel):
+    status: str = "queued"
+    task_name: str
+    task_id: str
+    queue: str
+    message: str
+
+
+def _schedule_catalog() -> list:
+    conf = celery.conf
+    routes = conf.task_routes if isinstance(conf.task_routes, dict) else {}
+    return build_schedule_catalog(
+        dict(conf.beat_schedule or {}),
+        task_routes=routes,
+        default_queue=conf.task_default_queue,
+    )
+
+
+def _queue_scheduled_task(task_name: str, admin: AdminUser) -> RunScheduleResponse:
+    definition = next(
+        (
+            item
+            for item in _schedule_catalog()
+            if item.task_name == task_name
+        ),
+        None,
+    )
+    if definition is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown scheduled task.",
+        )
+    headers = {"triggered_by": "admin"}
+    admin_id = getattr(admin, "id", None)
+    if admin_id is not None:
+        headers["triggered_by_admin_id"] = str(admin_id)
+    try:
+        result = celery.send_task(
+            task_name,
+            queue=definition.queue or None,
+            headers=headers,
+        )
+    except Exception as exc:  # noqa: BLE001 - broker unavailable
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not queue the scheduled task.",
+        ) from exc
+    task_id = str(getattr(result, "id", "") or "")
+    return RunScheduleResponse(
+        task_name=task_name,
+        task_id=task_id,
+        queue=definition.queue,
+        message=f"{task_name} queued for immediate execution.",
+    )
+
+
 @router.get(
     "/overview",
     response_model=SchedulesOverviewResponse,
@@ -95,13 +158,7 @@ def get_schedules_overview(
     session: Session = Depends(get_db),
 ) -> SchedulesOverviewResponse:
     settings = get_settings()
-    conf = celery.conf
-    routes = conf.task_routes if isinstance(conf.task_routes, dict) else {}
-    catalog = build_schedule_catalog(
-        dict(conf.beat_schedule or {}),
-        task_routes=routes,
-        default_queue=conf.task_default_queue,
-    )
+    catalog = _schedule_catalog()
     handler = GetSchedulesOverviewHandler(
         SqlAlchemyTaskRunLogRepository(session),
         catalog,
@@ -113,3 +170,29 @@ def get_schedules_overview(
         stream_task_name=task_name,
     )
     return SchedulesOverviewResponse.model_validate(result)
+
+
+@router.post(
+    "/run",
+    response_model=RunScheduleResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue one static schedule to run immediately",
+)
+def run_schedule(
+    payload: RunScheduleRequest,
+    admin: AdminUser = Depends(get_current_admin),
+) -> RunScheduleResponse:
+    return _queue_scheduled_task(payload.task_name, admin)
+
+
+@router.post(
+    "/{task_name}/run",
+    response_model=RunScheduleResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue one static schedule to run immediately",
+)
+def run_schedule_by_path(
+    task_name: str,
+    admin: AdminUser = Depends(get_current_admin),
+) -> RunScheduleResponse:
+    return _queue_scheduled_task(task_name, admin)

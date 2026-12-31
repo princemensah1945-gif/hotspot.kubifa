@@ -90,18 +90,27 @@ class LiveSession:
     data_limit_gb: float | None = None
     fup_enabled: bool = False
     fup_throttled_at: datetime | None = None
+    comment: str | None = None
 
     def __post_init__(self) -> None:
-        canonical = normalise_mac(self.mac)
-        if canonical is None:
-            raise ValueError(f"Invalid MAC address: {self.mac!r}")
+        if self.mac:
+            canonical = normalise_mac(self.mac)
+            if canonical is None:
+                raise ValueError(f"Invalid MAC address: {self.mac!r}")
+            object.__setattr__(self, "mac", canonical)
         if self.state not in SESSION_STATES:
             raise ValueError(f"Invalid session state: {self.state!r}")
-        object.__setattr__(self, "mac", canonical)
 
     @property
     def display_name(self) -> str:
-        return self.hostname or self.username or self.mac
+        return (
+            self.hostname
+            or self.username
+            or (self.mac if self.mac else None)
+            or self.comment
+            or self.ip
+            or "Bypassed device"
+        )
 
     @property
     def total_bytes(self) -> int:

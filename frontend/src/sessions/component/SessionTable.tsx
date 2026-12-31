@@ -97,7 +97,7 @@ export function SessionTable({
             {session.display_name}
           </p>
           <p className={`m-0 ${styles.table.cellMuted}`}>
-            {session.username ?? '—'}
+            {session.username ?? session.comment ?? '—'}
           </p>
         </>
       ),
@@ -130,7 +130,7 @@ export function SessionTable({
       header: 'MAC Address',
       render: (session) => (
         <span className={`font-mono ${styles.table.cellActive}`}>
-          {session.mac}
+          {session.mac || '—'}
         </span>
       ),
     },
@@ -303,18 +303,21 @@ export function SessionTable({
             icon={RotateCcw}
             label="Reset session and RADIUS credentials"
             tone="edit"
+            disabled={!session.mac}
             onClick={() => onAction(session, 'reset')}
           />
           <ActionIconButton
             icon={ShieldCheck}
             label="Bypass hotspot login"
             tone="enable"
+            disabled={!session.mac}
             onClick={() => onAction(session, 'bypass')}
           />
           <ActionIconButton
             icon={Ban}
             label="Ban device"
             tone="delete"
+            disabled={!session.mac}
             onClick={() => onAction(session, 'ban')}
           />
         </TableActions>
@@ -326,7 +329,9 @@ export function SessionTable({
     <Table
       columns={columns}
       rows={sessions}
-      getRowKey={(session) => `${session.device_id}-${session.mac}`}
+      getRowKey={(session) =>
+        `${session.device_id}-${session.mac || session.ip || 'row'}`
+      }
       isLoading={isLoading}
       loadingRows={6}
       title={title}

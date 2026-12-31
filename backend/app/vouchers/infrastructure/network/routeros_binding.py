@@ -89,6 +89,21 @@ class RouteroSTrialBinding:
                 )
         return removed or cleaned or cap_removed > 0
 
+    def cleanup_voucher_tethering(
+        self, *, branch_id: int, voucher_code: str
+    ) -> bool:
+        """Remove every anti-tethering rule for the voucher (all MACs)."""
+        return self._anti.remove_for_voucher(
+            branch_id=branch_id, voucher_code=voucher_code
+        )
+
+    def cleanup_orphaned_tethering(
+        self, *, branch_id: int, active_codes: set[str] | frozenset[str]
+    ) -> bool:
+        return self._anti.cleanup_orphaned(
+            branch_id=branch_id, active_codes=active_codes
+        )
+
     def _apply(
         self,
         *,

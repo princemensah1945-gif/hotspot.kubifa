@@ -19,6 +19,7 @@ export interface UseSchedulesOverviewResult {
   data: SchedulesOverview | null
   isLoading: boolean
   error: string | null
+  refresh: () => Promise<void>
 }
 
 export function useSchedulesOverview(
@@ -103,5 +104,10 @@ export function useSchedulesOverview(
     }
   }, [load])
 
-  return { data, isLoading, error }
+  const refresh = useCallback(async () => {
+    setIsLoading(true)
+    await load()
+  }, [load])
+
+  return { data, isLoading, error, refresh }
 }

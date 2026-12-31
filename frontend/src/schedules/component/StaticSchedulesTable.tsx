@@ -1,9 +1,10 @@
 /** Read-only table of all static beat schedules joined with latest runs. */
 
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Play } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { styles } from '@/core/global_theme/styles'
+import { ActionIconButton, TableActions } from '@/core/ui/actions'
 import { StatusBadge, type StatusTone } from '@/core/ui/status'
 import { Table, type TableColumn } from '@/core/ui/table'
 import type {
@@ -20,6 +21,8 @@ const PAGE_SIZE = 10
 export interface StaticSchedulesTableProps {
   rows: StaticScheduleRow[]
   isLoading?: boolean
+  runningTask?: string | null
+  onRun?: (row: StaticScheduleRow) => void
 }
 
 function toneForStatus(status: ScheduleStatus): StatusTone {
@@ -45,6 +48,8 @@ function durationForRow(row: StaticScheduleRow): string {
 export function StaticSchedulesTable({
   rows,
   isLoading = false,
+  runningTask = null,
+  onRun,
 }: StaticSchedulesTableProps) {
   const [page, setPage] = useState(1)
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
@@ -64,8 +69,8 @@ export function StaticSchedulesTable({
     {
       key: 'task',
       header: 'Schedule / Task',
-      headerClassName: 'w-[22%]',
-      className: 'w-[22%]',
+      headerClassName: 'w-[20%]',
+      className: 'w-[20%]',
       render: (row) => (
         <div className="min-w-0">
           <p className={`m-0 break-words ${styles.table.cellActive} font-mono`}>
@@ -80,8 +85,8 @@ export function StaticSchedulesTable({
     {
       key: 'cadence',
       header: 'Cadence (UTC)',
-      headerClassName: 'w-[10%]',
-      className: 'w-[10%]',
+      headerClassName: 'w-[9%]',
+      className: 'w-[9%]',
       render: (row) => (
         <span className={styles.table.cellActive}>{row.cadence}</span>
       ),
@@ -89,8 +94,8 @@ export function StaticSchedulesTable({
     {
       key: 'queue',
       header: 'Queue',
-      headerClassName: 'w-[8%]',
-      className: 'w-[8%]',
+      headerClassName: 'w-[7%]',
+      className: 'w-[7%]',
       render: (row) => (
         <span className={`${styles.table.cellMuted} font-mono`}>
           {row.queue || '—'}
@@ -100,8 +105,8 @@ export function StaticSchedulesTable({
     {
       key: 'last_run',
       header: 'Last Run',
-      headerClassName: 'w-[17%]',
-      className: 'w-[17%]',
+      headerClassName: 'w-[16%]',
+      className: 'w-[16%]',
       render: (row) => (
         <span className={`${styles.table.cellMuted} whitespace-nowrap font-mono`}>
           {formatUtcTimestamp(row.last_run_at)}
@@ -111,8 +116,8 @@ export function StaticSchedulesTable({
     {
       key: 'duration',
       header: 'Duration',
-      headerClassName: 'w-[9%]',
-      className: 'w-[9%]',
+      headerClassName: 'w-[8%]',
+      className: 'w-[8%]',
       render: (row) => (
         <span className={`${styles.table.cellMuted} whitespace-nowrap font-mono`}>
           {durationForRow(row)}
@@ -122,8 +127,8 @@ export function StaticSchedulesTable({
     {
       key: 'status',
       header: 'Status',
-      headerClassName: 'w-[9%]',
-      className: 'w-[9%]',
+      headerClassName: 'w-[8%]',
+      className: 'w-[8%]',
       render: (row) => (
         <StatusBadge label={row.status} tone={toneForStatus(row.status)} />
       ),
@@ -131,13 +136,37 @@ export function StaticSchedulesTable({
     {
       key: 'summary',
       header: 'Safe Summary / Error',
-      headerClassName: 'w-[25%]',
-      className: 'w-[25%]',
+      headerClassName: 'w-[24%]',
+      className: 'w-[24%]',
       render: (row) => (
         <span className={`m-0 mt-1 break-words ${styles.table.cellMuted}`}>
           {summaryForRow(row)}
         </span>
       ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      headerClassName: 'w-[8%] text-right',
+      className: 'w-[8%] text-right',
+      render: (row) => {
+        const isRunning = runningTask === row.task_name
+        return (
+          <TableActions>
+            <ActionIconButton
+              icon={Play}
+              label={
+                isRunning
+                  ? `Queueing ${row.task_name}...`
+                  : `Run ${row.task_name} now`
+              }
+              tone="enable"
+              disabled={!onRun || isRunning}
+              onClick={() => onRun?.(row)}
+            />
+          </TableActions>
+        )
+      },
     },
   ]
 
@@ -149,11 +178,11 @@ export function StaticSchedulesTable({
         getRowKey={(row) => row.task_name}
         isLoading={isLoading && rows.length === 0}
         loadingRows={6}
-        tableClassName="min-w-[980px] table-fixed"
+        tableClassName="min-w-[1060px] table-fixed"
         title="Static Schedules & Audit Table"
         actions={
           <span className="inline-flex items-center rounded-full border border-[var(--text)] bg-[var(--bg-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--muted)]">
-            Admin read-only · Static Celery Beat
+            Admin control · Static Celery Beat
           </span>
         }
         emptyState={

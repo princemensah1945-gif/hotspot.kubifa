@@ -62,6 +62,7 @@ class CustomerLogoutHandler:
         live_reader: LiveSessionStateReader | None,
         kick_handler: KickSessionHandler,
         radius_provisioner: Any | None = None,
+        anti_tethering: Any | None = None,
         verification_attempts: int = 3,
         verification_delay_seconds: float = 0.2,
         sleep: Callable[[float], None] = time.sleep,
@@ -71,6 +72,7 @@ class CustomerLogoutHandler:
         self._live_reader = live_reader
         self._kick_handler = kick_handler
         self._radius_provisioner = radius_provisioner
+        self._anti_tethering = anti_tethering
         self._verification_attempts = max(1, int(verification_attempts))
         self._verification_delay_seconds = max(
             0.0, float(verification_delay_seconds)
@@ -116,6 +118,7 @@ class CustomerLogoutHandler:
                         command.router_id,
                     )
                     self._release_binding(command)
+                    self._cleanup_anti_tethering(command)
                     return CustomerLogoutOutcome(
                         kicked=True,
                         method="coa",
@@ -153,6 +156,7 @@ class CustomerLogoutHandler:
                     exc_info=True,
                 )
                 self._release_binding(command)
+                self._cleanup_anti_tethering(command)
                 return CustomerLogoutOutcome(
                     kicked=True,
                     method="coa_unverified",
@@ -165,6 +169,7 @@ class CustomerLogoutHandler:
         kicked = bool(getattr(result, "kicked", False))
         if kicked:
             self._release_binding(command)
+            self._cleanup_anti_tethering(command)
         method = "api"
         if kicked and coa_attempted and not coa_acknowledged:
             method = "api_after_coa_failed"
@@ -250,6 +255,37 @@ class CustomerLogoutHandler:
         except Exception:  # noqa: BLE001 - best effort after disconnect
             logger.warning(
                 "customer_logout radius binding sync failed voucher=%s",
+                command.voucher_id,
+                exc_info=True,
+            )
+
+    def _cleanup_anti_tethering(self, command: CustomerLogoutCommand) -> None:
+        if self._anti_tethering is None:
+            return
+        try:
+            voucher = self._vouchers.get(command.voucher_id)
+            if voucher is None:
+                return
+            raw_code = getattr(voucher, "code", None)
+            code = getattr(raw_code, "value", raw_code)
+            if not code:
+                return
+            cleaner = getattr(self._anti_tethering, "remove_for_voucher", None)
+            if callable(cleaner):
+                cleaner(
+                    branch_id=command.branch_id, voucher_code=str(code)
+                )
+                return
+            remover = getattr(self._anti_tethering, "remove", None)
+            if callable(remover):
+                remover(
+                    branch_id=command.branch_id,
+                    voucher_code=str(code),
+                    mac_address=command.mac,
+                )
+        except Exception:  # noqa: BLE001 - logout still succeeds
+            logger.warning(
+                "customer_logout anti-tethering cleanup failed voucher=%s",
                 command.voucher_id,
                 exc_info=True,
             )

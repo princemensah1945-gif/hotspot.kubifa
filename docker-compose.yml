@@ -241,15 +241,15 @@ services:
     image: redis:7.4.1-alpine
     container_name: hotspot.kubifa-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
-    volumes:
-      - redis_data:/data
+    # Cache/broker only (MySQL is authoritative): keep Redis ephemeral so a
+    # corrupt AOF/RDB in the old named volume cannot crash-loop startup.
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
-      timeout: 3s
-      retries: 10
-      start_period: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks: [hotspot.kubifa_net]
     logging: *default-logging
 
@@ -552,8 +552,7 @@ services:
 volumes:
   mysql_data:
     name: hotspot.kubifa_mysql_data
-  redis_data:
-    name: hotspot.kubifa_redis_data
+
   freeradius_data:
     name: hotspot.kubifa_freeradius_data
   wg_easy_data:

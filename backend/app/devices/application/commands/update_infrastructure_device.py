@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Address, ip_address
 from typing import TYPE_CHECKING
 
 from app.devices.application.dto import InfrastructureDeviceDTO
+from app.devices.application.infrastructure_ip_binding import (
+    remove_infrastructure_bypass,
+    sync_infrastructure_bypass,
+)
 from app.devices.application.network_subnet import resolve_branch_hotspot_subnets
 from app.devices.application.router_ip_reservation import (
     release_router_static_ip,
@@ -35,6 +40,8 @@ from app.devices.domain.services.reserved_ip_pool import build_reserved_pool
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.devices.infrastructure.network.mikrotik_adapter import AdapterFactory
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +139,9 @@ class UpdateInfrastructureDeviceHandler:
 
         previous_ip = existing.static_ip
         root_router = parent_router_for_pool or routers[0]
+        old_root_router = self._root_router_for_device(
+            existing, branch_id, routers
+        )
         if static_ip is not None:
             try:
                 parsed_ip = ip_address(static_ip)
@@ -198,6 +208,31 @@ class UpdateInfrastructureDeviceHandler:
             last_check=None if connectivity_changed else existing.last_check,
         )
         stored = self._infrastructure.update(updated)
+        if stored.static_ip is not None and stored.id is not None:
+            sync_infrastructure_bypass(
+                root_router,
+                self._adapters,
+                device_id=stored.id,
+                device_name=stored.name,
+                address=stored.static_ip,
+            )
+            if (
+                old_root_router is not None
+                and old_root_router.id != root_router.id
+            ):
+                remove_infrastructure_bypass(
+                    old_root_router,
+                    self._adapters,
+                    device_id=stored.id,
+                )
+        elif previous_ip and stored.id is not None:
+            candidates = [root_router]
+            if old_root_router is not None and old_root_router.id != root_router.id:
+                candidates.append(old_root_router)
+            for router in candidates:
+                remove_infrastructure_bypass(
+                    router, self._adapters, device_id=stored.id
+                )
         return InfrastructureDeviceDTO.from_entity(
             stored, parent_name=parent_name, parent_ip=parent_ip
         )
@@ -314,6 +349,23 @@ class UpdateInfrastructureDeviceHandler:
             current_id = current.parent_infra_device_id
         return False
 
+    def _root_router_for_device(
+        self,
+        device: InfrastructureDevice,
+        branch_id: int,
+        routers: list[Device],
+    ) -> Device | None:
+        if device.parent_router_id is not None:
+            router = self._devices.get(device.parent_router_id)
+            if router is not None and router.branch_id == branch_id:
+                return router
+            return routers[0] if routers else None
+        if device.parent_infra_device_id is not None:
+            parent = self._infrastructure.get(device.parent_infra_device_id)
+            if parent is not None:
+                return self._find_root_router(parent, branch_id)
+        return routers[0] if routers else None
+
     def _find_root_router(
         self, parent: InfrastructureDevice, branch_id: int
     ) -> Device | None:
@@ -365,6 +417,19 @@ class DeleteInfrastructureDeviceHandler:
                 offset=0,
                 limit=50,
             )
+            for router in routers:
+                try:
+                    remove_infrastructure_bypass(
+                        router,
+                        self._adapters,
+                        device_id=command.device_id,
+                    )
+                except Exception:  # noqa: BLE001 - cleanup is best-effort
+                    logger.warning(
+                        "Infrastructure IP-binding removal failed on router %s",
+                        getattr(router, "host_ip", "?"),
+                        exc_info=True,
+                    )
             for router in routers:
                 try:
                     if release_router_static_ip(

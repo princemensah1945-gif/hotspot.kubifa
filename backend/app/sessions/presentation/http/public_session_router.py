@@ -70,6 +70,9 @@ from app.vouchers.infrastructure.network.coa_sender import PyradCoaSender
 from app.vouchers.infrastructure.network.radius_provisioner import (
     SqlRadiusProvisioner,
 )
+from app.vouchers.infrastructure.network.routeros_antitether import (
+    RouteroSAntiTethering,
+)
 from app.vouchers.presentation.http.voucher_router import get_voucher_repository
 
 router = APIRouter(prefix="/public", tags=["public-session"])
@@ -103,6 +106,8 @@ def get_customer_logout_handler(
     coa_sender: PyradCoaSender = Depends(get_coa_sender),
     live_reader: RouterLiveSessionProvider = Depends(get_live_session_provider),
     kick_handler: KickSessionHandler = Depends(get_kick_handler),
+    devices=Depends(get_device_repository),
+    adapter_factory=Depends(get_adapter_factory),
     session=Depends(get_db),
 ) -> CustomerLogoutHandler:
     return CustomerLogoutHandler(
@@ -111,6 +116,7 @@ def get_customer_logout_handler(
         live_reader=live_reader,
         kick_handler=kick_handler,
         radius_provisioner=SqlRadiusProvisioner(session),
+        anti_tethering=RouteroSAntiTethering(devices, adapter_factory),
     )
 
 

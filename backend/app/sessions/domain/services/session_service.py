@@ -134,6 +134,7 @@ class _Draft:
     state: str = CONNECTED
     active_id: str | None = None
     binding_id: str | None = None
+    comment: str | None = None
 
 
 class SessionService:
@@ -367,22 +368,39 @@ class SessionService:
     ) -> list[LiveSession]:
         drafts: dict[str, _Draft] = {}
 
-        # 1) ip-bindings: POLICY ONLY. A binding is configuration - it is meant
-        #    to outlive the device - so it may DECORATE a device that is
-        #    present, but it must never create a row on its own. That is how
-        #    bypassed devices kept showing up days after they left the Wi-Fi.
-        bindings: dict[str, _Draft] = {}
+        # 1) ip-bindings: bypassed entries are real visible devices, including
+        #    address-only infrastructure rules (no MAC). Blocked bindings only
+        #    decorate a device that is physically present.
+        bindings_by_mac: dict[str, _Draft] = {}
+        address_bypasses: list[_Draft] = []
         for row in snapshot.bindings:
             mac = normalise_mac(_text(row.get("mac-address")))
             binding_type = (_text(row.get("type")) or "").lower()
-            if mac is None or binding_type not in (BINDING_BYPASSED, BINDING_BLOCKED):
+            if binding_type not in (BINDING_BYPASSED, BINDING_BLOCKED):
                 continue
-            bindings[mac] = _Draft(
-                mac=mac,
-                ip=_text(row.get("address")),
-                state=BYPASSED if binding_type == BINDING_BYPASSED else BANNED,
-                binding_id=_text(row.get(".id")),
-            )
+            ip = _text(row.get("address")) or None
+            comment = _text(row.get("comment")) or None
+            state = BYPASSED if binding_type == BINDING_BYPASSED else BANNED
+            binding_id = _text(row.get(".id")) or None
+            if mac is not None:
+                bindings_by_mac[mac] = _Draft(
+                    mac=mac,
+                    ip=ip,
+                    state=state,
+                    binding_id=binding_id,
+                    comment=comment,
+                )
+            elif binding_type == BINDING_BYPASSED and ip:
+                address_bypasses.append(
+                    _Draft(
+                        mac="",
+                        ip=ip,
+                        state=BYPASSED,
+                        binding_id=binding_id,
+                        comment=comment,
+                        hostname=_infra_device_name(comment),
+                    )
+                )
 
         # 2) active hotspot sessions: logged in.
         for row in snapshot.active_sessions:
@@ -423,25 +441,62 @@ class SessionService:
             if draft.connected is None:
                 draft.connected = _text(row.get("last-seen"))
 
-        # 4) Overlay the bypassed/blocked bindings on devices that are actually
-        #    present. A binding whose device is gone is simply not emitted.
-        for mac, binding in bindings.items():
+        # 4) Overlay bypassed/blocked MAC bindings. A bypassed binding is
+        #    itself a visible device; a blocked binding still needs presence.
+        for mac, binding in bindings_by_mac.items():
             draft = drafts.get(mac)
             if draft is None:
-                continue
+                if binding.state != BYPASSED:
+                    continue
+                draft = _Draft(mac=mac)
+                drafts[mac] = draft
             draft.state = binding.state
             draft.binding_id = binding.binding_id
             if draft.ip is None:
                 draft.ip = binding.ip
+            if binding.comment:
+                draft.comment = binding.comment
+                name = _infra_device_name(binding.comment)
+                if name and draft.hostname is None:
+                    draft.hostname = name
+
+        # 5) Address-only bypassed bindings (infrastructure hardware). Merge
+        #    with a live/lease draft on the same IP, otherwise emit a row.
+        for binding in address_bypasses:
+            target = next(
+                (
+                    draft
+                    for draft in drafts.values()
+                    if draft.ip and draft.ip == binding.ip
+                ),
+                None,
+            )
+            if target is not None:
+                target.state = BYPASSED
+                target.binding_id = binding.binding_id
+                if binding.comment:
+                    target.comment = binding.comment
+                if target.hostname is None and binding.hostname:
+                    target.hostname = binding.hostname
+                continue
+            key = f"ip:{binding.ip}"
+            if key not in drafts:
+                drafts[key] = binding
 
         if not drafts:
             return []
 
-        lookups = self._vouchers.find_vouchers_by_macs(list(drafts))
+        lookup_macs = [draft.mac for draft in drafts.values() if draft.mac]
+        lookups = (
+            self._vouchers.find_vouchers_by_macs(lookup_macs)
+            if lookup_macs
+            else {}
+        )
         now = self._clock()
         sessions: list[LiveSession] = []
-        for mac, draft in drafts.items():
-            lookup = lookups.get(mac)
+        for _key, draft in drafts.items():
+            mac = draft.mac
+            lookup = lookups.get(mac) if mac else None
             allowance = _allowance_seconds(
                 lookup.duration if lookup else None,
                 lookup.billing_cycle if lookup else None,
@@ -470,6 +525,7 @@ class SessionService:
                     ip=draft.ip,
                     hostname=draft.hostname,
                     username=draft.username,
+                    comment=draft.comment,
                     connected=draft.connected,
                     bytes_in=draft.bytes_in,
                     bytes_out=draft.bytes_out,
@@ -658,6 +714,18 @@ def _text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _infra_device_name(comment: str | None) -> str | None:
+    raw = str(comment or "").strip()
+    prefix = "hotspot.kubifa-infra:"
+    if not raw.startswith(prefix):
+        return None
+    parts = raw[len(prefix) :].split(":", 1)
+    if len(parts) != 2:
+        return None
+    name = parts[1].strip()
+    return name or None
 
 
 def _as_int(value: Any) -> int:

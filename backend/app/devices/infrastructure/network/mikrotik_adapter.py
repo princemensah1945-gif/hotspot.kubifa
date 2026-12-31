@@ -381,13 +381,21 @@ class MikroTikPort(Protocol):
         ...
 
     def ensure_firewall_filter(
-        self, *, comment: str, params: dict[str, str]
+        self,
+        *,
+        comment: str,
+        params: dict[str, str],
+        place_before: str | None = None,
     ) -> bool:
         """Create/update one firewall rule identified by its comment."""
         ...
 
     def remove_firewall_filter(self, *, comment: str) -> int:
         """Delete firewall rules with the exact comment; returns count."""
+        ...
+
+    def remove_firewall_filter_prefix(self, *, prefix: str) -> int:
+        """Delete firewall rules whose comment starts with prefix."""
         ...
 
     def list_hotspot_user_profiles(self) -> list[dict[str, Any]]:
@@ -769,7 +777,11 @@ class MikroTikBinaryAdapter:
         return self._read("ip", "firewall", "filter")
 
     def ensure_firewall_filter(
-        self, *, comment: str, params: dict[str, str]
+        self,
+        *,
+        comment: str,
+        params: dict[str, str],
+        place_before: str | None = None,
     ) -> bool:
         rows = self.list_firewall_filters()
         existing = next(
@@ -780,7 +792,17 @@ class MikroTikBinaryAdapter:
             ),
             None,
         )
-        payload = {**params, "comment": comment}
+        requested_before = (
+            place_before
+            or params.get("place-before")
+            or None
+        )
+        payload = {
+            key: value
+            for key, value in params.items()
+            if key != "place-before"
+        }
+        payload["comment"] = comment
         if existing is not None:
             rule_id = existing.get(".id") or existing.get("id")
             if rule_id:
@@ -788,15 +810,63 @@ class MikroTikBinaryAdapter:
                     "/ip/firewall/filter/set",
                     params={".id": str(rule_id), **payload},
                 )
+                self._move_filter_before(
+                    rows,
+                    rule_id=str(rule_id),
+                    place_before=requested_before,
+                )
                 return True
-        self._command("/ip/firewall/filter/add", params=payload)
+        add_payload = dict(payload)
+        if requested_before:
+            add_payload["place-before"] = str(requested_before)
+        self._command("/ip/firewall/filter/add", params=add_payload)
         return True
+
+    def _move_filter_before(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        rule_id: str,
+        place_before: str | None,
+    ) -> None:
+        if not place_before or rule_id == str(place_before):
+            return
+        ids = [
+            str(row.get(".id") or row.get("id") or "")
+            for row in rows
+            if isinstance(row, dict)
+        ]
+        if rule_id not in ids or str(place_before) not in ids:
+            return
+        if ids.index(rule_id) < ids.index(str(place_before)):
+            return
+        self._command(
+            "/ip/firewall/filter/move",
+            params={"numbers": rule_id, "destination": str(place_before)},
+        )
 
     def remove_firewall_filter(self, *, comment: str) -> int:
         rows = self.list_firewall_filters()
         removed = 0
         for row in rows:
             if not isinstance(row, dict) or row.get("comment") != comment:
+                continue
+            rule_id = row.get(".id") or row.get("id")
+            if not rule_id:
+                continue
+            self._command(
+                "/ip/firewall/filter/remove", params={".id": str(rule_id)}
+            )
+            removed += 1
+        return removed
+
+    def remove_firewall_filter_prefix(self, *, prefix: str) -> int:
+        rows = self.list_firewall_filters()
+        removed = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if not str(row.get("comment") or "").startswith(prefix):
                 continue
             rule_id = row.get(".id") or row.get("id")
             if not rule_id:
@@ -1297,7 +1367,11 @@ class MikroTikRestAdapter:
         return self._request("GET", "/ip/firewall/filter")
 
     def ensure_firewall_filter(
-        self, *, comment: str, params: dict[str, str]
+        self,
+        *,
+        comment: str,
+        params: dict[str, str],
+        place_before: str | None = None,
     ) -> bool:
         rows = self.list_firewall_filters()
         existing = next(
@@ -1308,7 +1382,17 @@ class MikroTikRestAdapter:
             ),
             None,
         )
-        payload = {**params, "comment": comment}
+        requested_before = (
+            place_before
+            or params.get("place-before")
+            or None
+        )
+        payload = {
+            key: value
+            for key, value in params.items()
+            if key != "place-before"
+        }
+        payload["comment"] = comment
         if existing is not None:
             rule_id = existing.get(".id") or existing.get("id")
             if rule_id:
@@ -1317,15 +1401,66 @@ class MikroTikRestAdapter:
                     f"/ip/firewall/filter/{quote(str(rule_id), safe='*')}",
                     json=payload,
                 )
+                self._move_filter_before(
+                    rows,
+                    rule_id=str(rule_id),
+                    place_before=requested_before,
+                )
                 return True
-        self._request("PUT", "/ip/firewall/filter", json=payload)
+        add_payload = dict(payload)
+        if requested_before:
+            add_payload["place-before"] = str(requested_before)
+        self._request("PUT", "/ip/firewall/filter", json=add_payload)
         return True
+
+    def _move_filter_before(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        rule_id: str,
+        place_before: str | None,
+    ) -> None:
+        if not place_before or rule_id == str(place_before):
+            return
+        ids = [
+            str(row.get(".id") or row.get("id") or "")
+            for row in rows
+            if isinstance(row, dict)
+        ]
+        if rule_id not in ids or str(place_before) not in ids:
+            return
+        if ids.index(rule_id) < ids.index(str(place_before)):
+            return
+        self._request(
+            "POST",
+            "/ip/firewall/filter/move",
+            json={"numbers": rule_id, "destination": str(place_before)},
+        )
 
     def remove_firewall_filter(self, *, comment: str) -> int:
         rows = self.list_firewall_filters()
         removed = 0
         for row in rows:
             if not isinstance(row, dict) or row.get("comment") != comment:
+                continue
+            rule_id = row.get(".id") or row.get("id")
+            if not rule_id:
+                continue
+            self._request(
+                "POST",
+                "/ip/firewall/filter/remove",
+                json={".id": str(rule_id)},
+            )
+            removed += 1
+        return removed
+
+    def remove_firewall_filter_prefix(self, *, prefix: str) -> int:
+        rows = self.list_firewall_filters()
+        removed = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if not str(row.get("comment") or "").startswith(prefix):
                 continue
             rule_id = row.get(".id") or row.get("id")
             if not rule_id:

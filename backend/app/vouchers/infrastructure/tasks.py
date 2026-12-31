@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.alerts.domain.services.alert_service import AlertService
@@ -539,7 +540,18 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                         voucher_code=model.code,
                         remove_data_cap=model.data_limit_gb is not None,
                     )
+                try:
+                    binding.cleanup_voucher_tethering(
+                        branch_id=model.branch_id, voucher_code=model.code
+                    )
+                except Exception:  # noqa: BLE001 - terminal expiry still wins
+                    logger.warning(
+                        "Anti-tethering cleanup failed for trial %s",
+                        model.code,
+                        exc_info=True,
+                    )
                 _release_voucher_bindings(session, model.id, now, "EXPIRED")
+                session.commit()
                 expired += 1
 
         return {
@@ -784,6 +796,16 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                         voucher_code=model.code,
                         remove_data_cap=model.data_limit_gb is not None,
                     )
+                try:
+                    binding.cleanup_voucher_tethering(
+                        branch_id=model.branch_id, voucher_code=model.code
+                    )
+                except Exception:  # noqa: BLE001 - terminal expiry still wins
+                    logger.warning(
+                        "Anti-tethering cleanup failed for %s",
+                        model.code,
+                        exc_info=True,
+                    )
                 _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
 
@@ -800,7 +822,13 @@ _ENTITLEMENTS_LOCK_KEY = "vouchers:enforce-entitlements:lock"
 _ENTITLEMENTS_LOCK_TTL_SECONDS = 120
 
 
-@celery.task(name="vouchers.enforce_entitlements", bind=True, max_retries=0)
+@celery.task(
+    name="vouchers.enforce_entitlements",
+    bind=True,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    max_retries=3,
+)
 def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
     """Reconcile voucher state with the router and enforce exhausted limits.
 
@@ -971,7 +999,18 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                         _remove_cap_queue(
                             cap_queue=cap_queue, redis=redis, model=model
                         )
+                    try:
+                        binding.cleanup_voucher_tethering(
+                            branch_id=model.branch_id, voucher_code=model.code
+                        )
+                    except Exception:  # noqa: BLE001 - cleanup is best effort
+                        logger.warning(
+                            "Anti-tethering cleanup failed for expired %s",
+                            model.code,
+                            exc_info=True,
+                        )
                     handled.add(model.id)
+                    session.commit()
                     continue
 
                 if lives:
@@ -1022,6 +1061,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                         if not all_disconnected:
                             failed += 1
                         handled.add(model.id)
+                        session.commit()
                         continue
                     if model.status != VoucherStatus.IN_USE:
                         model.status = VoucherStatus.IN_USE
@@ -1049,6 +1089,10 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                                     router_ip=getattr(live, "host_ip", None),
                                 )
                     handled.add(model.id)
+                # Commit each voucher's RADIUS/reply writes before moving on:
+                # holding row/gap locks across the whole batch causes MySQL
+                # deadlocks with provisioning/switch traffic.
+                session.commit()
 
             for model in vouchers:
                 if model.id in handled:
@@ -1066,6 +1110,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                     if model.status == VoucherStatus.IN_USE:
                         model.status = VoucherStatus.USED
                         marked_used += 1
+                    session.commit()
                     continue
                 time_exhausted = (
                     model.plan_type != "FREE_TRIAL"
@@ -1082,6 +1127,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                         redis=redis,
                     )
                     expired += 1
+                    session.commit()
                     continue
                 if model.status == VoucherStatus.IN_USE:
                     model.status = VoucherStatus.USED
@@ -1094,6 +1140,46 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                     expires_at=model.expires_at,
                     remaining_bytes=remaining_bytes,
                 )
+                session.commit()
+
+            # Remove any tether rules left behind by expired/inactive/missing
+            # vouchers (including rules for MACs no longer in the binding table).
+            active_by_branch: dict[int, set[str]] = {}
+            code_rows = session.execute(
+                select(VoucherModel.branch_id, VoucherModel.code).where(
+                    VoucherModel.status.in_(
+                        [
+                            VoucherStatus.UNUSED,
+                            VoucherStatus.LOCKED,
+                            VoucherStatus.USED,
+                            VoucherStatus.IN_USE,
+                        ]
+                    )
+                )
+            ).all()
+            for branch_value, code_value in code_rows:
+                active_by_branch.setdefault(int(branch_value), set()).add(
+                    str(code_value)
+                )
+            branch_values = {
+                int(value)
+                for value in session.execute(
+                    select(VoucherModel.branch_id).distinct()
+                ).scalars()
+                if value is not None
+            }
+            for branch_value in branch_values:
+                try:
+                    binding.cleanup_orphaned_tethering(
+                        branch_id=branch_value,
+                        active_codes=active_by_branch.get(branch_value, set()),
+                    )
+                except Exception:  # noqa: BLE001 - orphan cleanup is best effort
+                    logger.warning(
+                        "Orphan anti-tethering cleanup failed for branch %s",
+                        branch_value,
+                        exc_info=True,
+                    )
 
         return {
             "checked": checked,
@@ -1549,6 +1635,14 @@ def _expire_voucher(
             voucher_code=model.code,
             remove_data_cap=model.data_limit_gb is not None,
         )
+    try:
+        binding.cleanup_voucher_tethering(
+            branch_id=model.branch_id, voucher_code=model.code
+        )
+    except Exception:  # noqa: BLE001 - expiry must not fail on router cleanup
+        logger.warning(
+            "Anti-tethering cleanup failed for %s", model.code, exc_info=True
+        )
     if cap_queue is not None and model.data_limit_gb is not None:
         _remove_cap_queue(
             cap_queue=cap_queue,
@@ -1696,7 +1790,11 @@ _DATA_CAP_ATTRIBUTES = (
 def _sync_radius_data_cap(
     session: Session, *, username: str, remaining_bytes: int
 ) -> None:
-    """Advertise the *remaining* bytes in `radreply` (never on the group)."""
+    """Advertise the *remaining* bytes in `radreply` (never on the group).
+
+    Always update `radreply` before `radgroupreply`: the same order is used by
+    provisioning/renewal code, preventing lock-order cycles between sweeps.
+    """
     groupnames = list(
         session.execute(
             select(RadUserGroupModel.groupname).where(
@@ -1704,13 +1802,6 @@ def _sync_radius_data_cap(
             )
         ).scalars().all()
     )
-    if groupnames:
-        session.execute(
-            delete(RadGroupReplyModel).where(
-                RadGroupReplyModel.groupname.in_(groupnames),
-                RadGroupReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
-            )
-        )
     value = max(1, int(remaining_bytes))
     desired = dict(total_limit_attributes(value))
     existing_rows = list(
@@ -1722,21 +1813,27 @@ def _sync_radius_data_cap(
         ).scalars().all()
     )
     existing = {row.attribute: row.value for row in existing_rows}
-    if existing == desired:
-        return
-    session.execute(
-        delete(RadReplyModel).where(
-            RadReplyModel.username == username,
-            RadReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
+    if existing != desired:
+        session.execute(
+            delete(RadReplyModel).where(
+                RadReplyModel.username == username,
+                RadReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
+            )
         )
-    )
-    for attribute, attr_value in desired.items():
-        session.add(
-            RadReplyModel(
-                username=username,
-                attribute=attribute,
-                op="=",
-                value=attr_value,
+        for attribute, attr_value in desired.items():
+            session.add(
+                RadReplyModel(
+                    username=username,
+                    attribute=attribute,
+                    op="=",
+                    value=attr_value,
+                )
+            )
+    if groupnames:
+        session.execute(
+            delete(RadGroupReplyModel).where(
+                RadGroupReplyModel.groupname.in_(groupnames),
+                RadGroupReplyModel.attribute.in_(_DATA_CAP_ATTRIBUTES),
             )
         )
 

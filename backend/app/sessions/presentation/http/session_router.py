@@ -143,6 +143,7 @@ class LiveSessionResponse(BaseModel):
     ip: str | None = None
     hostname: str | None = None
     username: str | None = None
+    comment: str | None = None
     display_name: str
     connected: str | None = None
     bytes_in: int

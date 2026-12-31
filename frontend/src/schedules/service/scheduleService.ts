@@ -50,6 +50,14 @@ export interface SchedulesOverview {
   stream: TaskExecutionEvent[]
 }
 
+export interface ScheduleRunResult {
+  status: string
+  task_name: string
+  task_id: string
+  queue: string
+  message: string
+}
+
 export interface ScheduleOverviewFilters {
   limit?: number
   status?: TaskRunStatus
@@ -70,6 +78,13 @@ export const scheduleService = {
       `/schedules/overview${query ? `?${query}` : ''}`,
       { signal },
     )
+  },
+
+  runSchedule(taskName: string): Promise<ScheduleRunResult> {
+    return apiFetch<ScheduleRunResult>('/schedules/run', {
+      method: 'POST',
+      body: { task_name: taskName },
+    })
   },
 }
 

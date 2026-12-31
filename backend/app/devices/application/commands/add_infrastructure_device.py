@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING
 
 from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.devices.application.dto import InfrastructureDeviceDTO
+from app.devices.application.infrastructure_ip_binding import (
+    sync_infrastructure_bypass,
+)
 from app.devices.application.network_subnet import resolve_branch_hotspot_subnets
 from app.devices.application.router_ip_reservation import (
     reserve_router_static_ip,
@@ -252,6 +255,15 @@ class AddInfrastructureDeviceHandler:
             branch_name=branch.name,
         )
         stored = self._infrastructure.add(device)
+        if stored.static_ip is not None and stored.id is not None:
+            sync_router = parent_router_for_pool or routers[0]
+            sync_infrastructure_bypass(
+                sync_router,
+                self._adapters,
+                device_id=stored.id,
+                device_name=stored.name,
+                address=stored.static_ip,
+            )
         return InfrastructureDeviceDTO.from_entity(
             stored, parent_name=parent_name, parent_ip=parent_ip
         )

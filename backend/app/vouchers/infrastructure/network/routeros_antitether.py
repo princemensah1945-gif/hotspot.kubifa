@@ -75,35 +75,46 @@ class RouteroSAntiTethering:
                     parent_queue=parent_queue,
                 )
                 self._lower_interim_update(adapter)
-                adapter.ensure_firewall_filter(
-                    comment=ttl_comment,
-                    params={
-                        "chain": "forward",
-                        "src-mac-address": mac,
-                        "ttl": "less-than:2",
-                        "action": "drop",
-                    },
+                accept_rule_id = _find_hotspot_internet_accept_id(
+                    adapter.list_firewall_filters()
                 )
-                adapter.ensure_firewall_filter(
-                    comment=conn_comment,
-                    params={
-                        "chain": "forward",
-                        "src-mac-address": mac,
-                        "connection-limit": f"{shared},32",
-                        "action": "reject",
-                    },
-                )
-                adapter.ensure_firewall_filter(
-                    comment=dhcp_comment,
-                    params={
-                        "chain": "forward",
-                        "src-mac-address": mac,
-                        "protocol": "udp",
-                        "src-port": "68",
-                        "dst-port": "67",
-                        "action": "drop",
-                    },
-                )
+                for comment, params in (
+                    (
+                        ttl_comment,
+                        {
+                            "chain": "forward",
+                            "src-mac-address": mac,
+                            "ttl": "less-than:2",
+                            "action": "drop",
+                        },
+                    ),
+                    (
+                        conn_comment,
+                        {
+                            "chain": "forward",
+                            "src-mac-address": mac,
+                            "connection-limit": f"{shared},32",
+                            "action": "reject",
+                        },
+                    ),
+                    (
+                        dhcp_comment,
+                        {
+                            "chain": "forward",
+                            "src-mac-address": mac,
+                            "protocol": "udp",
+                            "src-port": "68",
+                            "dst-port": "67",
+                            "action": "drop",
+                        },
+                    ),
+                ):
+                    _ensure_filter_before(
+                        adapter,
+                        comment=comment,
+                        params=params,
+                        place_before=accept_rule_id,
+                    )
                 if self._verify(
                     adapter,
                     profile=profile,
@@ -189,6 +200,77 @@ class RouteroSAntiTethering:
                     pass
         return removed
 
+    def remove_for_voucher(
+        self, *, branch_id: int, voucher_code: str
+    ) -> bool:
+        """Remove every tether rule for one voucher, including orphan MACs."""
+        prefix = f"hotspot.kubifa-tether:{voucher_code}"
+        devices, _ = self._devices.list(
+            branch_id=branch_id, status=None, search=None, offset=0, limit=50
+        )
+        removed = False
+        for router in devices:
+            adapter = self._adapters(router)
+            try:
+                adapter.open()
+                if _remove_comment_prefix(adapter, prefix) > 0:
+                    removed = True
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Anti-tethering voucher cleanup failed for %s on router %s",
+                    voucher_code,
+                    getattr(router, "host_ip", "?"),
+                    exc_info=True,
+                )
+            finally:
+                try:
+                    adapter.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return removed
+
+    def cleanup_orphaned(
+        self,
+        *,
+        branch_id: int,
+        active_codes: set[str] | frozenset[str],
+    ) -> bool:
+        """Delete tether rules whose voucher is expired/inactive/missing."""
+        wanted = {str(code) for code in active_codes}
+        devices, _ = self._devices.list(
+            branch_id=branch_id, status=None, search=None, offset=0, limit=50
+        )
+        removed = False
+        for router in devices:
+            adapter = self._adapters(router)
+            try:
+                adapter.open()
+                rows = adapter.list_firewall_filters()
+                for row in rows or []:
+                    if not isinstance(row, dict):
+                        continue
+                    comment = str(row.get("comment") or "").strip()
+                    code = _tether_voucher_code(comment)
+                    if code is None or code in wanted:
+                        continue
+                    try:
+                        if adapter.remove_firewall_filter(comment=comment) > 0:
+                            removed = True
+                    except Exception:  # noqa: BLE001
+                        continue
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Orphan anti-tethering cleanup failed on router %s",
+                    getattr(router, "host_ip", "?"),
+                    exc_info=True,
+                )
+            finally:
+                try:
+                    adapter.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return removed
+
     @staticmethod
     def _verify(
         adapter: Any,
@@ -217,3 +299,91 @@ class RouteroSAntiTethering:
 
 def profile_ok_rows(rows: Any) -> list[Any]:
     return list(rows or [])
+
+
+def _ensure_filter_before(
+    adapter: Any,
+    *,
+    comment: str,
+    params: dict[str, str],
+    place_before: str | None,
+) -> bool:
+    try:
+        return bool(
+            adapter.ensure_firewall_filter(
+                comment=comment, params=dict(params), place_before=place_before
+            )
+        )
+    except TypeError:
+        # Older adapter/test doubles accept only (comment, params); carry the
+        # RouterOS `place-before` property inside params for them.
+        effective = dict(params)
+        if place_before:
+            effective["place-before"] = str(place_before)
+        return bool(adapter.ensure_firewall_filter(comment=comment, params=effective))
+
+
+def _find_hotspot_internet_accept_id(rows: Any) -> str | None:
+    """Find the general `forward` hotspot -> internet accept rule id."""
+    fallback: str | None = None
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("disabled") or "").strip().lower() in {"true", "yes", "1"}:
+            continue
+        chain = str(row.get("chain") or "").strip().lower()
+        action = str(row.get("action") or "").strip().lower()
+        if chain != "forward" or action != "accept":
+            continue
+        rule_id = str(row.get(".id") or row.get("id") or "").strip()
+        if not rule_id:
+            continue
+        in_list = str(row.get("in-interface-list") or "").strip().lower()
+        out_list = str(row.get("out-interface-list") or "").strip().lower()
+        comment = str(row.get("comment") or "").strip().lower()
+        if "hotspot" in comment and (
+            "internet" in comment or "wan" in comment
+        ):
+            return rule_id
+        if "hotspot" in in_list and (
+            "wan" in out_list or not out_list
+        ):
+            fallback = fallback or rule_id
+    return fallback
+
+
+def _tether_voucher_code(comment: str) -> str | None:
+    marker = "hotspot.kubifa-tether:"
+    if not comment.startswith(marker):
+        return None
+    remainder = comment[len(marker) :]
+    code = remainder.split(":", 1)[0].strip()
+    return code or None
+
+
+def _remove_comment_prefix(adapter: Any, prefix: str) -> int:
+    method = getattr(adapter, "remove_firewall_filter_prefix", None)
+    if callable(method):
+        try:
+            return int(method(prefix=prefix) or 0)
+        except TypeError:
+            return int(method(prefix) or 0)
+    removed = 0
+    try:
+        rows = adapter.list_firewall_filters()
+    except Exception:  # noqa: BLE001
+        return 0
+    seen: set[str] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        comment = str(row.get("comment") or "").strip()
+        if not comment.startswith(prefix) or comment in seen:
+            continue
+        seen.add(comment)
+        try:
+            if adapter.remove_firewall_filter(comment=comment) > 0:
+                removed += 1
+        except Exception:  # noqa: BLE001
+            continue
+    return removed

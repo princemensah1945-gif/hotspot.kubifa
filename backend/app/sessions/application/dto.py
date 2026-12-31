@@ -27,6 +27,7 @@ class LiveSessionDTO:
     ip: str | None
     hostname: str | None
     username: str | None
+    comment: str | None
     display_name: str
     connected: str | None
     bytes_in: int
@@ -63,6 +64,7 @@ class LiveSessionDTO:
             ip=session.ip,
             hostname=session.hostname,
             username=session.username,
+            comment=session.comment,
             display_name=session.display_name,
             connected=session.connected,
             bytes_in=session.bytes_in,
