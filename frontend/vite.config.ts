@@ -67,8 +67,8 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     target: 'es2022',
-    // Inline the compressed tower background (14 KB) instead of emitting a
-    // separate image request, so captive-portal pages paint immediately.
-    assetsInlineLimit: 32 * 1024,
+    // Inline the full-quality tower background (~470 KB) instead of emitting
+    // a separate image request, so captive-portal pages paint immediately.
+    assetsInlineLimit: 600 * 1024,
   },
 })

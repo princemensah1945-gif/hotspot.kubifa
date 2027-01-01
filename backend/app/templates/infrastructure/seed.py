@@ -34,30 +34,35 @@ _LEGACY_DEFAULT_HASHES: dict[str, frozenset[str]] = {
             "791d45c9afce99bff94d98244e77e459f895905ad041dc8464bff33f4a2b8cbf",
             "80e449ea3f1104f97e6589f1d9651830f6955f08b65d06452b7d64d029b06e44",
             "4e345a9d7d0dbcac172f8c852f336ae376ab3281c9b72aad83f2b71ea97d41fb",
+            "cd094dbf6629f404c313eb19ee2f6716412cd82b62db4a56bc78055538a61477",
         }
     ),
     "error.html": frozenset(
         {
             "7cbccd04458a83abb4e8f412d94d93cf36611fe7fd92ff685fe7d02eadce978f",
             "70622ea48986464fcc5d5423359e5e6b8441ba374ef3635c42f12385b3cf09d6",
+            "687f42cbcb78ab18f735f96f443dae407a5ab0f2f253ded9cabd1a8224698886",
         }
     ),
     "logout.html": frozenset(
         {
             "6b68ec5b05723c9869f857d13cc2408cd42301c603ca06728bc3973d916584a6",
             "36c73a181e2cc1654d104c395237ddaf005be95afccb7ae44227f6b7cd67905e",
+            "2fa6cd7a51e0bbc152d999820536c05c0148b5072e8649e490cf5d35b7f642c4",
         }
     ),
     "status.html": frozenset(
         {
             "3e7a82ed7d08945af9581a7064bb02719390930a313f69b70f1a2f14a38df5d4",
             "6f0410b916cbb4adfc66b45c21861852bf106ad0c9b91045a730ef265db836ad",
+            "d0d7ed1c9df82bb9616aecddc27b1041060d660c1aeefbf63474ef22872a2f3a",
         }
     ),
     "redirect.html": frozenset(
         {
             "7a42544e46bb225d933ba54acfe188ee8b2a0f0b28f62cbcc69da92f793d7a72",
             "e86ac1521338e5eccd38e0bc1d082deb4a95d19d9f29c88e5735568e152485cd",
+            "ceed8b7c6bb9719b74e73b704822fc59021fcd1d5f3d1bb768827a8afb0a69f7",
         }
     ),
     "alogin.html": frozenset(
@@ -65,6 +70,7 @@ _LEGACY_DEFAULT_HASHES: dict[str, frozenset[str]] = {
             "ef28b5fd56de61dcc18c1daace22e9d9c808254ccd79ca9c0cbb79b803dc4596",
             "0ab551ed7b1d41ef70fc736457770f1028bedc7693da1dabc0c94b28a7364d59",
             "1ed0f92a270dff31ae3b8ef556a6f44748db44b9414df5ffd863059a36b090d0",
+            "5ae89f6559c44609fbacc876fc9c064d8e167ebe0436141013a987e096bb1918",
         }
     ),
 }

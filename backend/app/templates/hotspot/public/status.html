@@ -34,7 +34,20 @@
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       text-align: center;
     }
+    body::before {
+      content: "";
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      background: rgba(0, 0, 0, .65);
+      pointer-events: none;
+      z-index: 0;
+    }
     p {
+      position: relative;
+      z-index: 1;
       margin: 0;
       color: #fff;
       font-size: 15px;

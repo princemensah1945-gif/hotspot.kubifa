@@ -1,9 +1,9 @@
-"""Compressed tower background embedded into generated hotspot pages.
+"""Full-quality tower background embedded into generated hotspot pages.
 
 The router only serves the HTML pages we upload; it does not host the portal's
 static images. Referencing `/tower_b.jpg` therefore left the login/status pages
 black until (or unless) a separate image request succeeded. The bytes are
-instead inlined as a small ``data:image/jpeg;base64,...`` URI so the page paints
+instead inlined as a ``data:image/jpeg;base64,...`` URI so the page paints
 immediately, including before the customer has working internet access.
 """
 

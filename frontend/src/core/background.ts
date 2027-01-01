@@ -1,5 +1,5 @@
 /**
- * Compressed tower background bundled as an inline data URI.
+ * Full-quality tower background bundled as an inline data URI.
  *
  * A separate `/tower_b.jpg` request can be delayed (or fail entirely on a
  * captive network before the customer is authenticated), leaving the page
