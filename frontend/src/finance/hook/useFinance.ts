@@ -47,6 +47,8 @@ export interface FinanceFilters {
   /** `YYYY-MM-DD` - only used when period is `custom`. */
   startDate?: string
   endDate?: string
+  /** Matches reference, MAC, plan, branch or customer phone. */
+  search?: string
 }
 
 export interface UseFinanceResult {
@@ -70,12 +72,20 @@ export function useFinance(filters: FinanceFilters): UseFinanceResult {
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
-  const { status, planId, period = 'today', startDate = '', endDate = '' } = filters
+  const {
+    status,
+    planId,
+    period = 'today',
+    startDate = '',
+    endDate = '',
+    search,
+  } = filters
+  const trimmedSearch = search?.trim() || undefined
 
-  // A new filter always starts on page 1.
+  // A new filter or search always starts on page 1.
   useEffect(() => {
     setPageState(1)
-  }, [status, planId, period, startDate, endDate])
+  }, [status, planId, period, startDate, endDate, trimmedSearch])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -94,6 +104,7 @@ export function useFinance(filters: FinanceFilters): UseFinanceResult {
           endDate: endDate || undefined,
           status,
           planId,
+          search: trimmedSearch,
         },
         controller.signal,
       ),
@@ -120,7 +131,7 @@ export function useFinance(filters: FinanceFilters): UseFinanceResult {
       active = false
       controller.abort()
     }
-  }, [page, status, planId, period, startDate, endDate, reloadKey])
+  }, [page, status, planId, period, startDate, endDate, trimmedSearch, reloadKey])
 
   const setPage = useCallback((value: number) => {
     setPageState(Math.max(1, value))

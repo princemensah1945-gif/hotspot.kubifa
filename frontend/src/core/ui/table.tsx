@@ -58,7 +58,7 @@ export function Table<T,>({
   return (
     <div className={className}>
       {title || actions ? (
-        <div className="flex items-center justify-between gap-3 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
           <div className="flex items-center gap-3">
             {title ? (
               <h2 className={`m-0 ${styles.table.title}`}>

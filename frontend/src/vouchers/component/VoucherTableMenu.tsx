@@ -1,4 +1,4 @@
-import { Download, Plus } from 'lucide-react'
+import { Download, Plus, Search } from 'lucide-react'
 
 import { ThreeDotMenu } from '@/core/ui/threedotmenu'
 import type { Plan } from '@/plans/service/planService'
@@ -8,6 +8,8 @@ const fieldClass =
   'w-full rounded-lg border border-[var(--text)] bg-[var(--bg-main)] px-3 py-2.5 text-sm text-[var(--main-dark)] shadow-sm transition focus:border-[var(--accent)] focus:outline-none'
 
 interface VoucherTableMenuProps {
+  search: string
+  onSearchChange: (value: string) => void
   plans: Plan[]
   planFilter: string
   onPlanFilterChange: (value: string) => void
@@ -27,6 +29,8 @@ const STATUS_OPTIONS: { value: VoucherStatus; label: string }[] = [
 ]
 
 export function VoucherTableMenu({
+  search,
+  onSearchChange,
   plans,
   planFilter,
   onPlanFilterChange,
@@ -41,6 +45,28 @@ export function VoucherTableMenu({
         <>
           <label
             className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]"
+            htmlFor="voucher-search"
+          >
+            Search vouchers
+          </label>
+          <div className="relative mt-1.5">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
+              aria-hidden="true"
+            />
+            <input
+              id="voucher-search"
+              type="search"
+              value={search}
+              autoFocus
+              placeholder="Search by code, secret, batch or plan…"
+              onChange={(event) => onSearchChange(event.target.value)}
+              className={`${fieldClass} pl-9`}
+            />
+          </div>
+
+          <label
+            className="mt-4 block text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]"
             htmlFor="voucher-plan-filter"
           >
             Filter by plan

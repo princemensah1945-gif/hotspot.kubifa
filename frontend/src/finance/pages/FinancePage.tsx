@@ -15,6 +15,7 @@ export function FinancePage() {
   const [period, setPeriod] = useState<FinancePeriod>('today')
   const [periodStart, setPeriodStart] = useState('')
   const [periodEnd, setPeriodEnd] = useState('')
+  const [search, setSearch] = useState('')
 
   const {
     entries,
@@ -32,6 +33,7 @@ export function FinancePage() {
     period,
     startDate: periodStart,
     endDate: periodEnd,
+    search,
   })
 
   const plans = useFinancePlans()
@@ -58,6 +60,8 @@ export function FinancePage() {
           title="Global Ledger"
           actions={
             <FinanceTableMenu
+              search={search}
+              onSearchChange={setSearch}
               plans={plans}
               planFilter={planFilter}
               onPlanFilterChange={setPlanFilter}

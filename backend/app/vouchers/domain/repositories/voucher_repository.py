@@ -43,6 +43,7 @@ class VoucherRepository(Protocol):
         plan_id: int | None,
         status: VoucherStatus | None,
         batch_id: int | None,
+        search: str | None = None,
         offset: int,
         limit: int,
     ) -> tuple[list[Voucher], int]: ...
@@ -54,6 +55,7 @@ class VoucherRepository(Protocol):
         plan_id: int | None,
         status: VoucherStatus | None,
         batch_id: int | None,
+        search: str | None = None,
         limit: int,
     ) -> list[Voucher]: ...
 

@@ -161,18 +161,24 @@ def list_vouchers(
     plan_id: int | None = Query(default=None, ge=1),
     status_filter: StatusFilter | None = Query(default=None, alias="status"),
     batch_id: int | None = Query(default=None, ge=1),
+    search: str | None = Query(default=None, max_length=128),
+    q: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     repository: VoucherRepository = Depends(get_voucher_repository),
 ) -> VoucherListResponse:
-    items, total = repository.list(
-        branch_id=branch_id,
-        plan_id=plan_id,
-        status=_status_filter(status_filter),
-        batch_id=batch_id,
-        offset=(page - 1) * page_size,
-        limit=page_size,
-    )
+    term = (search or q or "").strip() or None
+    list_kwargs = {
+        "branch_id": branch_id,
+        "plan_id": plan_id,
+        "status": _status_filter(status_filter),
+        "batch_id": batch_id,
+        "offset": (page - 1) * page_size,
+        "limit": page_size,
+    }
+    if term:
+        list_kwargs["search"] = term
+    items, total = repository.list(**list_kwargs)
     names = repository.batch_names(
         {item.batch_id for item in items if item.batch_id is not None}
     )
@@ -213,16 +219,22 @@ def export_vouchers(
     plan_id: int | None = Query(default=None, ge=1),
     status_filter: StatusFilter | None = Query(default=None, alias="status"),
     batch_id: int | None = Query(default=None, ge=1),
+    search: str | None = Query(default=None, max_length=128),
+    q: str | None = Query(default=None, max_length=128),
     limit: int = Query(default=10_000, ge=1, le=50_000),
     repository: VoucherRepository = Depends(get_voucher_repository),
 ) -> StreamingResponse:
-    vouchers = repository.list_for_export(
-        branch_id=branch_id,
-        plan_id=plan_id,
-        status=_status_filter(status_filter),
-        batch_id=batch_id,
-        limit=limit,
-    )
+    term = (search or q or "").strip() or None
+    export_kwargs = {
+        "branch_id": branch_id,
+        "plan_id": plan_id,
+        "status": _status_filter(status_filter),
+        "batch_id": batch_id,
+        "limit": limit,
+    }
+    if term:
+        export_kwargs["search"] = term
+    vouchers = repository.list_for_export(**export_kwargs)
 
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")

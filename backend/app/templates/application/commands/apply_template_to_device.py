@@ -9,9 +9,11 @@ independently so one unreachable router does not hide the result for the others.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
+from app.alerts.domain.entities.alert import SOURCE_HTML_MISMATCH
 from app.devices.domain.repositories.device_repository import DeviceRepository
 from app.templates.application.dto import (
     TemplateApplyResultDTO,
@@ -27,6 +29,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
         FileTransferFactory,
         FileTransferPort,
     )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,12 +49,15 @@ class ApplyTemplateToDeviceHandler:
         portal_base_url: str,
         branch_repository: "BranchRepository | None" = None,
         branches: "BranchRepository | None" = None,
+        alert_service: Any | None = None,
+        alerts: Any | None = None,
     ) -> None:
         self._templates = template_repository
         self._devices = device_repository
         self._transfer_factory = transfer_factory
         self._portal_base_url = portal_base_url
         self._branches = branch_repository or branches
+        self._alerts = alert_service or alerts
 
     def handle(self, command: ApplyTemplateToDeviceCommand) -> TemplateApplyResultDTO:
         template = self._templates.get(command.template_id)
@@ -88,9 +95,12 @@ class ApplyTemplateToDeviceHandler:
                 branch_slug=branch.branch_slug if branch is not None else None,
                 portal_key=branch.portal_key if branch is not None else None,
             )
-            results.append(
-                self._apply_one(device_id, device, template.filename, rendered)
+            outcome = self._apply_one(
+                device_id, device, template.filename, rendered
             )
+            results.append(outcome)
+            if outcome.ok:
+                self._resolve_mismatch_alert(device_id, template.filename)
 
         return TemplateApplyResultDTO(
             template_id=command.template_id,
@@ -120,6 +130,23 @@ class ApplyTemplateToDeviceHandler:
             bytes_written=written,
             error=None,
         )
+
+    def _resolve_mismatch_alert(self, device_id: int, filename: str) -> None:
+        if self._alerts is None:
+            return
+        try:
+            self._alerts.auto_resolve(
+                source=SOURCE_HTML_MISMATCH,
+                device_id=device_id,
+                dedup_key=f"html-mismatch:{device_id}:{filename}",
+            )
+        except Exception:  # noqa: BLE001 - alert cleanup must not fail push
+            logger.warning(
+                "Could not auto-resolve HTML mismatch alert for %s/%s",
+                device_id,
+                filename,
+                exc_info=True,
+            )
 
 
 def _failure(device_id: int, host_ip: str, error: str) -> TemplateApplyTargetDTO:

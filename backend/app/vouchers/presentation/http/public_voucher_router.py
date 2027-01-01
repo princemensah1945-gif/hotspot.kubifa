@@ -504,7 +504,9 @@ class PortalContextRequest(BaseModel):
     portal_key: str | None = Field(default=None, max_length=64)
     # Legacy numeric selector retained for old router/bookmark clients only.
     branch_id: int | None = Field(default=None, gt=0)
-    mac_address: str = Field(min_length=1, max_length=32)
+    # Optional when the browser carries a signed customer-session cookie (for
+    # example after coming back from /status to buy another package).
+    mac_address: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class PortalContextResponse(BaseModel):
@@ -812,7 +814,19 @@ def portal_context(
     branches: BranchRepository = Depends(get_branch_repository),
     verifier: RouterMacVerifier = Depends(get_trial_verifier),
 ) -> PortalContextResponse:
-    mac = MacAddress(payload.mac_address)
+    raw_mac = str(payload.mac_address or "").strip()
+    if not raw_mac:
+        cookie_session = verify_customer_token(
+            request.cookies.get(CUSTOMER_SESSION_COOKIE)
+        )
+        if cookie_session is not None:
+            raw_mac = str(cookie_session.get("mac") or "").strip()
+    if not raw_mac:
+        raise HTTPException(
+            status_code=422,
+            detail="A device MAC address or customer session is required.",
+        )
+    mac = MacAddress(raw_mac)
     if payload.branch_slug is not None or payload.portal_key is not None:
         branch = _resolve_portal_branch_or_404(
             branches,

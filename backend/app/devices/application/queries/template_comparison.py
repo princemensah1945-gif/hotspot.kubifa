@@ -16,10 +16,12 @@ context's persistence.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from app.alerts.domain.entities.alert import SOURCE_HTML_MISMATCH
 from app.devices.domain.exceptions import (
     DeviceNotFound,
     FileTransferError,
@@ -37,6 +39,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 MATCH = "MATCH"
 MISMATCH = "MISMATCH"
 MISSING = "MISSING"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,12 +95,15 @@ class CompareHotspotFilesHandler:
         portal_base_url: str,
         branch_repository: "BranchRepository | None" = None,
         branches: "BranchRepository | None" = None,
+        alert_service: Any | None = None,
+        alerts: Any | None = None,
     ) -> None:
         self._devices = device_repository
         self._local_provider = local_provider
         self._transfer_factory = transfer_factory
         self._portal_base_url = portal_base_url
         self._branches = branch_repository or branches
+        self._alerts = alert_service or alerts
 
     # ----------------------------------------------------------------- list --
     def handle(self, query: CompareHotspotFilesQuery) -> list[TemplateComparisonDTO]:
@@ -120,7 +127,7 @@ class CompareHotspotFilesHandler:
             else None
         )
         try:
-            return [
+            results = [
                 _compare_one(
                     item,
                     transfer,
@@ -134,6 +141,8 @@ class CompareHotspotFilesHandler:
             ]
         finally:
             _close_quietly(transfer)
+        self._resolve_matches(device.id, results)
+        return results
 
     # ---------------------------------------------------------------- one ----
     def handle_one(self, query: CompareHotspotFileQuery) -> TemplateComparisonDTO:
@@ -169,7 +178,7 @@ class CompareHotspotFilesHandler:
             else None
         )
         try:
-            return _compare_one(
+            result = _compare_one(
                 item,
                 transfer,
                 open_error,
@@ -180,6 +189,30 @@ class CompareHotspotFilesHandler:
             )
         finally:
             _close_quietly(transfer)
+        self._resolve_matches(device.id, [result])
+        return result
+
+    def _resolve_matches(
+        self, device_id: int | None, results: list[TemplateComparisonDTO]
+    ) -> None:
+        if self._alerts is None or device_id is None:
+            return
+        for item in results:
+            if item.status != MATCH:
+                continue
+            try:
+                self._alerts.auto_resolve(
+                    source=SOURCE_HTML_MISMATCH,
+                    device_id=device_id,
+                    dedup_key=f"html-mismatch:{device_id}:{item.filename}",
+                )
+            except Exception:  # noqa: BLE001 - alert cleanup is best effort
+                logger.warning(
+                    "Could not auto-resolve HTML mismatch alert for %s/%s",
+                    device_id,
+                    item.filename,
+                    exc_info=True,
+                )
 
 
 def _compare_one(

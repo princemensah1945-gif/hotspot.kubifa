@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, Search } from 'lucide-react'
 
 import { ThreeDotMenu } from '@/core/ui/threedotmenu'
 import type { Plan } from '@/plans/service/planService'
@@ -22,6 +22,8 @@ const PERIOD_OPTIONS: { value: FinancePeriod; label: string }[] = [
 ]
 
 interface FinanceTableMenuProps {
+  search: string
+  onSearchChange: (value: string) => void
   plans: Plan[]
   planFilter: string
   onPlanFilterChange: (value: string) => void
@@ -38,6 +40,8 @@ interface FinanceTableMenuProps {
 }
 
 export function FinanceTableMenu({
+  search,
+  onSearchChange,
   plans,
   planFilter,
   onPlanFilterChange,
@@ -58,6 +62,28 @@ export function FinanceTableMenu({
         <>
           <label
             className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]"
+            htmlFor="finance-search"
+          >
+            Search ledger
+          </label>
+          <div className="relative mt-1.5">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
+              aria-hidden="true"
+            />
+            <input
+              id="finance-search"
+              type="search"
+              value={search}
+              autoFocus
+              placeholder="Search by reference, MAC, plan, branch or phone…"
+              onChange={(event) => onSearchChange(event.target.value)}
+              className={`${fieldClass} pl-9`}
+            />
+          </div>
+
+          <label
+            className="mt-4 block text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]"
             htmlFor="finance-period-filter"
           >
             Period

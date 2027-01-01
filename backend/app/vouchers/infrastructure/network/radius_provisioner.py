@@ -96,14 +96,16 @@ class SqlRadiusProvisioner:
             )
 
         # Idempotent: re-provisioning the same device replaces its attributes.
+        # Mutate in the same global order as every background sweep:
+        # radcheck -> radreply -> radusergroup -> radgroupreply.
         self._session.execute(
-            delete(RadUserGroupModel).where(RadUserGroupModel.username == username)
+            delete(RadCheckModel).where(RadCheckModel.username == username)
         )
         self._session.execute(
             delete(RadReplyModel).where(RadReplyModel.username == username)
         )
         self._session.execute(
-            delete(RadCheckModel).where(RadCheckModel.username == username)
+            delete(RadUserGroupModel).where(RadUserGroupModel.username == username)
         )
 
         reply_rows: list[RadReplyModel] = [

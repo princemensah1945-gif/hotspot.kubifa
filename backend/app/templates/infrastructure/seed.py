@@ -71,6 +71,7 @@ _LEGACY_DEFAULT_HASHES: dict[str, frozenset[str]] = {
             "0ab551ed7b1d41ef70fc736457770f1028bedc7693da1dabc0c94b28a7364d59",
             "1ed0f92a270dff31ae3b8ef556a6f44748db44b9414df5ffd863059a36b090d0",
             "5ae89f6559c44609fbacc876fc9c064d8e167ebe0436141013a987e096bb1918",
+            "0592f19b5db24d7f8fa2a0be8a71d00dc3aba9ccfb98e2de8b8869402ef244b1",
         }
     ),
 }

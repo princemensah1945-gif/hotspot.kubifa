@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Navigate, useParams, useSearchParams } from 'react-router-dom'
+import {
+  Navigate,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom'
 
 import { ApiError } from '@/core/api/client'
 import { styles } from '@/core/global_theme/styles'
@@ -16,12 +21,17 @@ import {
   readPendingPayment,
   savePendingPayment,
 } from '@/plans/service/paymentReturn'
-import { rememberPortalBranch } from '@/plans/service/portalBranch'
+import {
+  readLastPortalMac,
+  rememberPortalBranch,
+  rememberPortalMac,
+} from '@/plans/service/portalBranch'
 import {
   publicPlanService,
   purchaseErrorMessage,
   type PublicPlan,
 } from '@/plans/service/publicPlanService'
+import { publicSessionService } from '@/sessions/service/publicSessionService'
 import {
   buildStatusDestination,
   parseAllowedRouterLoginUrl,
@@ -93,6 +103,7 @@ export function BranchPortalPage() {
     paymentToken?: string
   }>()
   const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
 
   const branchSlug = (rawBranchSlug ?? '').trim().toLowerCase()
   const portalKey = (rawPortalKey ?? '').trim().toLowerCase()
@@ -117,7 +128,40 @@ export function BranchPortalPage() {
     sanitizePaymentToken(queryPaymentToken) ??
     pendingPayment?.paymentToken ??
     ''
-  const macHint = searchParams.get('mac') ?? pendingPayment?.mac ?? ''
+  const [rememberedMac] = useState(() => readLastPortalMac())
+  const macHint =
+    searchParams.get('mac') ?? pendingPayment?.mac ?? rememberedMac ?? ''
+  const hasPaymentReturn = Boolean(
+    routePaymentRef ||
+      routePaymentToken ||
+      searchParams.get('order-id') ||
+      searchParams.get('payment_ref') ||
+      pendingPayment?.reference,
+  )
+  const allowPortalBrowse = searchParams.get('buy') === '1'
+  // An already-connected customer visiting the branch portal should land on
+  // their live status page instead of the package picker. Payment returns are
+  // excluded so the polling flow can finish provisioning first.
+  useEffect(() => {
+    if (!isValidBranch || hasPaymentReturn || allowPortalBrowse) return
+    let cancelled = false
+    const controller = new AbortController()
+    publicSessionService
+      .get(macHint || undefined, controller.signal)
+      .then((session) => {
+        if (cancelled) return
+        if (session.status === 'ACTIVE' || session.live) {
+          navigate('/status', { replace: true })
+        }
+      })
+      .catch(() => {
+        // 401 means no active customer cookie: normal portal entry.
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [allowPortalBrowse, hasPaymentReturn, isValidBranch, macHint, navigate])
   const {
     portalToken,
     branchId,
@@ -138,6 +182,9 @@ export function BranchPortalPage() {
       })
     }
   }, [isValidBranch, branchId, branchSlug, portalKey])
+  useEffect(() => {
+    if (macAddress) rememberPortalMac(macAddress)
+  }, [macAddress])
 
   const [paymentState, setPaymentState] = useState<
     'idle' | 'pending' | 'connecting' | 'done' | 'error'

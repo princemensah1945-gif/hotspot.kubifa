@@ -29,11 +29,13 @@ function escapeHtml(value: string): string {
 export function VouchersPage() {
   const [planFilter, setPlanFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [search, setSearch] = useState('')
 
   const { vouchers, summary, total, page, pageSize, isLoading, error, setPage, refresh } =
     useVouchers({
       planId: planFilter ? Number(planFilter) : undefined,
       status: statusFilter ? (statusFilter as VoucherStatus) : undefined,
+      search,
     })
   const { plans } = useVoucherPlans()
 
@@ -156,8 +158,9 @@ export function VouchersPage() {
     voucherService.exportCsv({
       planId: planFilter ? Number(planFilter) : undefined,
       status: statusFilter ? (statusFilter as VoucherStatus) : undefined,
+      search,
     })
-  }, [planFilter, statusFilter])
+  }, [planFilter, statusFilter, search])
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const start = total === 0 ? 0 : (page - 1) * pageSize + 1
@@ -187,6 +190,8 @@ export function VouchersPage() {
           title="Voucher Registry"
           actions={
             <VoucherTableMenu
+              search={search}
+              onSearchChange={setSearch}
               plans={plans}
               planFilter={planFilter}
               onPlanFilterChange={setPlanFilter}

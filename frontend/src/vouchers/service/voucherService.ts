@@ -57,6 +57,7 @@ export interface VoucherListParams {
   planId?: number
   status?: VoucherStatus
   batchId?: number
+  search?: string
 }
 
 export interface GenerateBatchInput {
@@ -82,6 +83,7 @@ function toQuery(params: VoucherListParams): string {
   if (params.planId !== undefined) query.set('plan_id', String(params.planId))
   if (params.status !== undefined) query.set('status', params.status)
   if (params.batchId !== undefined) query.set('batch_id', String(params.batchId))
+  if (params.search?.trim()) query.set('search', params.search.trim())
 
   const value = query.toString()
   return value ? `?${value}` : ''
@@ -119,6 +121,7 @@ export const voucherService = {
       planId: params.planId,
       status: params.status,
       batchId: params.batchId,
+      search: params.search,
     })
     const link = document.createElement('a')
     link.href = apiUrl(`/vouchers/export${query}`)

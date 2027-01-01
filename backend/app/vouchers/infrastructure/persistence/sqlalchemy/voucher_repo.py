@@ -17,6 +17,7 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.plans.infrastructure.persistence.sqlalchemy.models import PlanModel
 from app.sessions.domain.services.usage import usage_seconds, usage_totals
 from app.sessions.infrastructure.persistence.sqlalchemy.voucher_usage_repo import (
     SqlAlchemyVoucherUsageRepository,
@@ -728,19 +729,34 @@ class SqlAlchemyVoucherRepository:
         plan_id: int | None,
         status: VoucherStatus | None,
         batch_id: int | None,
+        search: str | None = None,
         offset: int,
         limit: int,
     ) -> tuple[list[Voucher], int]:
-        filters = _filters(
+        base_filters = _filters(
             branch_id=branch_id, plan_id=plan_id, status=status, batch_id=batch_id
         )
+        term = str(search or "").strip()
+        if term:
+            rows = (
+                self._session.execute(
+                    select(VoucherModel)
+                    .where(*base_filters)
+                    .order_by(VoucherModel.id.desc())
+                )
+                .scalars()
+                .all()
+            )
+            matched = self._filter_search(rows, term)
+            total = len(matched)
+            return matched[offset : offset + limit], int(total)
         total = self._session.execute(
-            select(func.count()).select_from(VoucherModel).where(*filters)
+            select(func.count()).select_from(VoucherModel).where(*base_filters)
         ).scalar_one()
         rows = (
             self._session.execute(
                 select(VoucherModel)
-                .where(*filters)
+                .where(*base_filters)
                 .order_by(VoucherModel.id.desc())
                 .offset(offset)
                 .limit(limit)
@@ -757,22 +773,72 @@ class SqlAlchemyVoucherRepository:
         plan_id: int | None,
         status: VoucherStatus | None,
         batch_id: int | None,
+        search: str | None = None,
         limit: int,
     ) -> list[Voucher]:
-        filters = _filters(
+        base_filters = _filters(
             branch_id=branch_id, plan_id=plan_id, status=status, batch_id=batch_id
         )
+        term = str(search or "").strip()
         rows = (
             self._session.execute(
                 select(VoucherModel)
-                .where(*filters)
+                .where(*base_filters)
                 .order_by(VoucherModel.id.asc())
-                .limit(limit)
             )
             .scalars()
             .all()
         )
-        return [_to_entity(row) for row in rows]
+        if term:
+            matched = self._filter_search(rows, term)
+            return matched[:limit]
+        return [_to_entity(row) for row in rows[:limit]]
+
+    def _filter_search(
+        self, rows: Sequence[VoucherModel], term: str
+    ) -> list[Voucher]:
+        """Filter vouchers by code, switch secret, batch name or plan name.
+
+        Switch secrets are Fernet-encrypted in ``switch_secret_enc`` so they
+        cannot be matched in SQL; filter the already-narrowed candidate set in
+        Python after decrypting via ``_to_entity``.
+        """
+        entities = [_to_entity(row) for row in rows]
+        if not entities:
+            return []
+        batch_names = self.batch_names(
+            {item.batch_id for item in entities if item.batch_id is not None}
+        )
+        plan_ids = {item.plan_id for item in entities}
+        plan_names: dict[int, str] = {}
+        if plan_ids:
+            plan_names = {
+                int(plan_id): str(name)
+                for plan_id, name in self._session.execute(
+                    select(PlanModel.id, PlanModel.name).where(
+                        PlanModel.id.in_(plan_ids)
+                    )
+                ).all()
+            }
+        raw = term.lower()
+        compact = "".join(ch for ch in term.upper() if ch.isalnum())
+        matched: list[Voucher] = []
+        for entity in entities:
+            batch_name = (batch_names.get(entity.batch_id) or "") if entity.batch_id else ""
+            plan_name = plan_names.get(int(entity.plan_id), "") if entity.plan_id else ""
+            code = str(entity.code.value or "").upper()
+            secret = str(entity.switch_secret or "").upper()
+            if raw and (
+                raw in batch_name.lower()
+                or raw in plan_name.lower()
+                or raw in code.lower()
+                or raw in secret.lower()
+            ):
+                matched.append(entity)
+                continue
+            if compact and (compact in code or compact in secret):
+                matched.append(entity)
+        return matched
 
     def batch_names(self, batch_ids: set[int]) -> dict[int, str]:
         if not batch_ids:

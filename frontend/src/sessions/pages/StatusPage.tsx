@@ -354,7 +354,7 @@ export function StatusPage() {
             ) : null}
 
             <Link
-              to={portalPath}
+              to={`${portalPath}?buy=1`}
               className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-white/15 px-6 py-4 text-xs font-bold uppercase tracking-[0.08em] text-white no-underline backdrop-blur transition hover:bg-white/25"
             >
               Buy Another Package

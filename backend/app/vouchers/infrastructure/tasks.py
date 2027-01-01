@@ -93,6 +93,63 @@ from app.vouchers.infrastructure.persistence.sqlalchemy.voucher_repo import (
 
 logger = logging.getLogger(__name__)
 
+# All tasks that mutate radcheck/radreply/radgroupreply share this non-blocking
+# lock so their transactions can never overlap and acquire InnoDB gap locks in
+# opposite orders. The per-task key below is kept as a second guard for
+# backward compatibility and self-overlap protection.
+_RADIUS_REPLY_LOCK_KEY = "vouchers:radius-reply:lock"
+_RADIUS_REPLY_LOCK_TTL_SECONDS = 300
+
+
+def _acquire_radius_task_lock(
+    redis: Any, *, own_key: str, ttl_seconds: int
+) -> bool:
+    """Acquire the shared RADIUS-write lock plus this task's own lock."""
+    shared_ttl = max(int(ttl_seconds), _RADIUS_REPLY_LOCK_TTL_SECONDS)
+    if not redis.set(
+        _RADIUS_REPLY_LOCK_KEY, "1", nx=True, ex=shared_ttl
+    ):
+        return False
+    try:
+        own_acquired = bool(
+            redis.set(own_key, "1", nx=True, ex=int(ttl_seconds))
+        )
+    except Exception:
+        try:
+            redis.delete(_RADIUS_REPLY_LOCK_KEY)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    if not own_acquired:
+        try:
+            redis.delete(_RADIUS_REPLY_LOCK_KEY)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    return True
+
+
+def _release_radius_task_lock(redis: Any, own_key: str) -> None:
+    """Release this task's lock, then the shared RADIUS-write lock."""
+    for key in (own_key, _RADIUS_REPLY_LOCK_KEY):
+        try:
+            redis.delete(key)
+        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
+            logger.warning("Could not release lock %s", key, exc_info=True)
+
+
+def _voucher_sort_key(model: VoucherModel) -> tuple[str, int]:
+    username = str(
+        model.radius_username or model.hidden_username or ""
+    ).lower()
+    return (username, int(model.id or 0))
+
+
+def _sorted_vouchers(vouchers: list[VoucherModel]) -> list[VoucherModel]:
+    """Deterministic username order - prevents lock-order deadlocks."""
+    return sorted(vouchers, key=_voucher_sort_key)
+
+
 _LOCK_KEY = "vouchers:fup-check:lock"
 _LOCK_TTL_SECONDS = 120
 
@@ -100,7 +157,9 @@ _LOCK_TTL_SECONDS = 120
 @celery.task(name="vouchers.enforce_fup", bind=True, max_retries=0)
 def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
     redis = get_redis()
-    if not redis.set(_LOCK_KEY, "1", nx=True, ex=_LOCK_TTL_SECONDS):
+    if not _acquire_radius_task_lock(
+        redis, own_key=_LOCK_KEY, ttl_seconds=_LOCK_TTL_SECONDS
+    ):
         return {"skipped": "previous FUP check still running"}
 
     checked = throttled = failed = 0
@@ -131,6 +190,7 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
                 .scalars()
                 .all()
             )
+            vouchers = _sorted_vouchers(list(vouchers))
             checked = len(vouchers)
             for model in vouchers:
                 snapshot = _canonical_snapshot(session, model)
@@ -238,13 +298,12 @@ def enforce_fup(self) -> dict[str, Any]:  # noqa: ANN001
                 )
                 model.fup_throttled_at = utcnow()
                 throttled += 1
+                # Release radreply/radgroupreply row locks per voucher.
+                session.commit()
 
         return {"checked": checked, "throttled": throttled, "failed": failed}
     finally:
-        try:
-            redis.delete(_LOCK_KEY)
-        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
-            logger.warning("Could not release the FUP lock", exc_info=True)
+        _release_radius_task_lock(redis, _LOCK_KEY)
 
 
 def _build_fup_live_reader(session: Session) -> RouterFupLiveUsageReader:
@@ -457,7 +516,9 @@ _RUN_DOWN_GRACE_SECONDS = 300
 def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
     """Apply each expired free trial's after-trial policy."""
     redis = get_redis()
-    if not redis.set(_TRIAL_LOCK_KEY, "1", nx=True, ex=_TRIAL_LOCK_TTL_SECONDS):
+    if not _acquire_radius_task_lock(
+        redis, own_key=_TRIAL_LOCK_KEY, ttl_seconds=_TRIAL_LOCK_TTL_SECONDS
+    ):
         return {"skipped": "previous trial-expiry sweep still running"}
 
     expired = charged = run_down = failed = 0
@@ -507,16 +568,19 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
                 .scalars()
                 .all()
             )
+            vouchers = _sorted_vouchers(list(vouchers))
             for model in vouchers:
                 policy = str(model.after_trial_policy or "CUT_OFF").upper()
                 username = model.radius_username or model.hidden_username
                 if policy == "CHARGE" and model.deactivated_at is None:
                     _charge_trial(session, model, now)
                     charged += 1
+                    session.commit()
                     continue
                 if policy == "RUN_DOWN" and model.deactivated_at is None:
                     _run_down_trial(session, model, username, now=now)
                     run_down += 1
+                    session.commit()
                     continue
 
                 # CUT_OFF, or a CHARGE/RUN_DOWN grace window that has elapsed:
@@ -569,10 +633,7 @@ def expire_trials(self) -> dict[str, Any]:  # noqa: ANN001
             "failed": failed,
         }
     finally:
-        try:
-            redis.delete(_TRIAL_LOCK_KEY)
-        except Exception:  # noqa: BLE001
-            logger.warning("Could not release the trial-expiry lock", exc_info=True)
+        _release_radius_task_lock(redis, _TRIAL_LOCK_KEY)
 
 
 def _active_binding_macs(
@@ -753,8 +814,10 @@ _PAID_EXPIRY_LOCK_TTL_SECONDS = 120
 def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
     """Expire paid vouchers whose hard expiry deadline has passed."""
     redis = get_redis()
-    if not redis.set(
-        _PAID_EXPIRY_LOCK_KEY, "1", nx=True, ex=_PAID_EXPIRY_LOCK_TTL_SECONDS
+    if not _acquire_radius_task_lock(
+        redis,
+        own_key=_PAID_EXPIRY_LOCK_KEY,
+        ttl_seconds=_PAID_EXPIRY_LOCK_TTL_SECONDS,
     ):
         return {"skipped": "previous paid-expiry sweep still running"}
 
@@ -782,6 +845,7 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                 .scalars()
                 .all()
             )
+            vouchers = _sorted_vouchers(list(vouchers))
             for model in vouchers:
                 username = model.radius_username or model.hidden_username
                 active_nas = _active_nas_ip(session, username)
@@ -815,13 +879,11 @@ def expire_paid(self) -> dict[str, Any]:  # noqa: ANN001
                     )
                 _release_voucher_bindings(session, model.id, now, "EXPIRED")
                 expired += 1
+                session.commit()
 
         return {"checked": len(vouchers), "expired": expired, "failed": failed}
     finally:
-        try:
-            redis.delete(_PAID_EXPIRY_LOCK_KEY)
-        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
-            logger.warning("Could not release the paid-expiry lock", exc_info=True)
+        _release_radius_task_lock(redis, _PAID_EXPIRY_LOCK_KEY)
 
 
 # ------------------------------------------------- router reconciliation ---
@@ -850,8 +912,10 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
       window so a fresh RADIUS login can never reset the allowance.
     """
     redis = get_redis()
-    if not redis.set(
-        _ENTITLEMENTS_LOCK_KEY, "1", nx=True, ex=_ENTITLEMENTS_LOCK_TTL_SECONDS
+    if not _acquire_radius_task_lock(
+        redis,
+        own_key=_ENTITLEMENTS_LOCK_KEY,
+        ttl_seconds=_ENTITLEMENTS_LOCK_TTL_SECONDS,
     ):
         return {"skipped": "previous entitlement sweep still running"}
 
@@ -918,6 +982,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
                 .scalars()
                 .all()
             )
+            vouchers = _sorted_vouchers(list(vouchers))
             checked = len(vouchers)
             handled: set[int] = set()
 
@@ -1196,12 +1261,7 @@ def enforce_entitlements(self) -> dict[str, Any]:  # noqa: ANN001
             "failed": failed,
         }
     finally:
-        try:
-            redis.delete(_ENTITLEMENTS_LOCK_KEY)
-        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
-            logger.warning(
-                "Could not release the entitlement lock", exc_info=True
-            )
+        _release_radius_task_lock(redis, _ENTITLEMENTS_LOCK_KEY)
 
 
 # --------------------------------------------------- hard data-cap watcher ---
@@ -1209,7 +1269,13 @@ _DATA_CAP_LOCK_KEY = "vouchers:data-cap-check:lock"
 _DATA_CAP_LOCK_TTL_SECONDS = 15
 
 
-@celery.task(name="vouchers.enforce_data_caps", bind=True, max_retries=0)
+@celery.task(
+    name="vouchers.enforce_data_caps",
+    bind=True,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    max_retries=3,
+)
 def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
     """Fast authoritative watcher for plan data caps.
 
@@ -1222,8 +1288,10 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
     polls.
     """
     redis = get_redis()
-    if not redis.set(
-        _DATA_CAP_LOCK_KEY, "1", nx=True, ex=_DATA_CAP_LOCK_TTL_SECONDS
+    if not _acquire_radius_task_lock(
+        redis,
+        own_key=_DATA_CAP_LOCK_KEY,
+        ttl_seconds=_DATA_CAP_LOCK_TTL_SECONDS,
     ):
         return {"skipped": "previous data-cap sweep still running"}
 
@@ -1268,6 +1336,7 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
                 .scalars()
                 .all()
             )
+            vouchers = _sorted_vouchers(list(vouchers))
             checked = len(vouchers)
             for model in vouchers:
                 if model.id is None:
@@ -1303,6 +1372,7 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
                     enforced += 1
                     if lives and not all_disconnected:
                         failed += 1
+                    session.commit()
                     continue
 
                 remaining = max(0, cap_bytes - int(used_bytes))
@@ -1324,6 +1394,9 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
                         username=username,
                         remaining_bytes=remaining,
                     )
+                    # Commit each voucher so InnoDB gap locks on radreply /
+                    # radgroupreply are released before the next username.
+                    session.commit()
 
         return {
             "checked": checked,
@@ -1331,12 +1404,7 @@ def enforce_data_caps(self) -> dict[str, Any]:  # noqa: ANN001
             "failed": failed,
         }
     finally:
-        try:
-            redis.delete(_DATA_CAP_LOCK_KEY)
-        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
-            logger.warning(
-                "Could not release the data-cap lock", exc_info=True
-            )
+        _release_radius_task_lock(redis, _DATA_CAP_LOCK_KEY)
 
 
 def _build_data_cap_queue(session: Session) -> RouteroSCapQueue:
@@ -1750,6 +1818,25 @@ def _sync_radius_window(
     by the expiry sweep, and writing `Session-Timeout = 0` on a still-active
     trial would cut its RADIUS session/reauth off without marking it expired.
     """
+    # Always mutate in the global order `radcheck -> radreply -> radgroupreply`.
+    if expires_at is not None:
+        result = session.execute(
+            update(RadCheckModel)
+            .where(
+                RadCheckModel.username == username,
+                RadCheckModel.attribute == "Expiration",
+            )
+            .values(value=radius_expiration(expires_at))
+        )
+        if result.rowcount == 0:
+            session.add(
+                RadCheckModel(
+                    username=username,
+                    attribute="Expiration",
+                    op=":=",
+                    value=radius_expiration(expires_at),
+                )
+            )
     if remaining_seconds is not None and int(remaining_seconds) > 0:
         value = str(max(1, int(remaining_seconds)))
         result = session.execute(
@@ -1767,24 +1854,6 @@ def _sync_radius_window(
                     attribute="Session-Timeout",
                     op="=",
                     value=value,
-                )
-            )
-    if expires_at is not None:
-        result = session.execute(
-            update(RadCheckModel)
-            .where(
-                RadCheckModel.username == username,
-                RadCheckModel.attribute == "Expiration",
-            )
-            .values(value=radius_expiration(expires_at))
-        )
-        if result.rowcount == 0:
-            session.add(
-                RadCheckModel(
-                    username=username,
-                    attribute="Expiration",
-                    op=":=",
-                    value=radius_expiration(expires_at),
                 )
             )
     if remaining_bytes is not None:
@@ -1807,12 +1876,16 @@ def _sync_radius_data_cap(
     Always update `radreply` before `radgroupreply`: the same order is used by
     provisioning/renewal code, preventing lock-order cycles between sweeps.
     """
-    groupnames = list(
-        session.execute(
-            select(RadUserGroupModel.groupname).where(
-                RadUserGroupModel.username == username
-            )
-        ).scalars().all()
+    groupnames = sorted(
+        {
+            str(name)
+            for name in session.execute(
+                select(RadUserGroupModel.groupname).where(
+                    RadUserGroupModel.username == username
+                )
+            ).scalars().all()
+            if name
+        }
     )
     value = max(1, int(remaining_bytes))
     desired = dict(total_limit_attributes(value))
@@ -1909,7 +1982,9 @@ def purge_expired(
         }
 
     redis = get_redis()
-    if not redis.set(_PURGE_LOCK_KEY, "1", nx=True, ex=_PURGE_LOCK_TTL_SECONDS):
+    if not _acquire_radius_task_lock(
+        redis, own_key=_PURGE_LOCK_KEY, ttl_seconds=_PURGE_LOCK_TTL_SECONDS
+    ):
         return {"skipped": "previous expired-voucher purge still running"}
 
     try:
@@ -2004,12 +2079,7 @@ def purge_expired(
             "fup_queues_removed": fup_queues_removed,
         }
     finally:
-        try:
-            redis.delete(_PURGE_LOCK_KEY)
-        except Exception:  # noqa: BLE001 - lock TTL clears it anyway
-            logger.warning(
-                "Could not release the expired-voucher purge lock", exc_info=True
-            )
+        _release_radius_task_lock(redis, _PURGE_LOCK_KEY)
 
 
 def _reconcile_orphan_radius(session: Session) -> int:

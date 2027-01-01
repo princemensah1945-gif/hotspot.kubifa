@@ -231,6 +231,40 @@ class LedgerResponse(BaseModel):
     page_size: int
 
 
+def _ledger_entry_matches(
+    entry: LedgerEntryResponse,
+    *,
+    term: str,
+    compact: str,
+    digits: str,
+) -> bool:
+    raw = term.lower()
+    fields = (
+        entry.reference,
+        entry.mac_address,
+        entry.plan_name,
+        entry.branch_name,
+        entry.phone,
+    )
+    for value in fields:
+        text = str(value or "")
+        if text and raw in text.lower():
+            return True
+        if text and compact:
+            normalised = "".join(
+                ch for ch in text.upper() if ch.isalnum()
+            )
+            if compact in normalised:
+                return True
+    if len(digits) >= 7:
+        tail = digits[-9:]
+        for value in (entry.phone, entry.mac_address):
+            value_digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+            if value_digits and tail in value_digits:
+                return True
+    return False
+
+
 # --------------------------------------------------------------- routes ---
 @router.get(
     "/metrics",
@@ -263,6 +297,8 @@ def list_ledger(
     end_date: date | None = Query(default=None),
     status_filter: LedgerStatus | None = Query(default=None, alias="status"),
     plan_id: int | None = Query(default=None, ge=1),
+    search: str | None = Query(default=None, max_length=128),
+    q: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     transactions: TransactionRepository = Depends(get_transaction_repository),
@@ -385,6 +421,18 @@ def list_ledger(
                     occurred_at=item.occurred_at,
                 )
             )
+
+    term = (search or q or "").strip()
+    if term:
+        compact = "".join(ch for ch in term.upper() if ch.isalnum())
+        digits = "".join(ch for ch in term if ch.isdigit())
+        entries = [
+            entry
+            for entry in entries
+            if _ledger_entry_matches(
+                entry, term=term, compact=compact, digits=digits
+            )
+        ]
 
     entries.sort(key=lambda entry: entry.occurred_at, reverse=True)
     total = len(entries)

@@ -35,20 +35,21 @@ export function usePortalContext(
   const [state, setState] = useState<PortalContextState>(EMPTY)
 
   useEffect(() => {
-    if (!branchSlug || !portalKey || !macHint.trim()) {
+    if (!branchSlug || !portalKey) {
       setState(EMPTY)
       return
     }
 
     const controller = new AbortController()
     setState({ ...EMPTY, isLoading: true })
+    const cleanedMac = macHint.trim()
 
     publicVoucherService
       .portalContext(
         {
           branch_slug: branchSlug,
           portal_key: portalKey,
-          mac_address: macHint.trim(),
+          ...(cleanedMac ? { mac_address: cleanedMac } : {}),
         },
         controller.signal,
       )

@@ -19,6 +19,9 @@ from app.alerts.domain.services.alert_service import AlertService
 from app.alerts.infrastructure.persistence.sqlalchemy.alert_repo import (
     SqlAlchemyAlertRepository,
 )
+from app.branches.infrastructure.persistence.sqlalchemy.branch_repo import (
+    SqlAlchemyBranchRepository,
+)
 from app.celery.celery import celery
 from app.core.config import get_settings
 from app.devices.application.queries.template_comparison import (
@@ -31,14 +34,14 @@ from app.devices.application.queries.template_comparison import (
 )
 from app.devices.domain.entities.device import ACTIVE
 from app.devices.infrastructure.network.file_transfer import FileTransferFactoryImpl
+from app.devices.infrastructure.persistence.filesystem.template_repo import (
+    FileSystemTemplateRepository,
+)
 from app.devices.infrastructure.persistence.sqlalchemy.device_repo import (
     SqlAlchemyDeviceRepository,
 )
 from app.shared.persistence.base import session_scope
 from app.sms.infrastructure.smsonlinegh_adapter import SmsOnlineGhAdapter
-from app.templates.infrastructure.persistence.sqlalchemy.template_repo import (
-    SqlAlchemyTemplateRepository,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +58,9 @@ def html_match(self) -> dict[str, Any]:  # noqa: ANN001
 
     with session_scope() as session:
         devices_repo = SqlAlchemyDeviceRepository(session)
+        branch_repo = SqlAlchemyBranchRepository(session)
         alert_repo = SqlAlchemyAlertRepository(session)
-        template_repo = SqlAlchemyTemplateRepository(session)
+        template_repo = FileSystemTemplateRepository()
         service = AlertService(
             repository=alert_repo,
             sms=sms,
@@ -64,21 +68,30 @@ def html_match(self) -> dict[str, Any]:  # noqa: ANN001
         )
 
         def local_provider() -> list[LocalTemplateSnapshot]:
-            return [
-                LocalTemplateSnapshot(
-                    template_id=template.id,
-                    name=template.name,
-                    filename=template.filename,
-                    content=template.content,
+            snapshots: list[LocalTemplateSnapshot] = []
+            for filename in template_repo.list():
+                try:
+                    content = template_repo.read(filename).content
+                except Exception:  # noqa: BLE001 - keep the fleet run going
+                    continue
+                snapshots.append(
+                    LocalTemplateSnapshot(
+                        template_id=None,
+                        name=filename,
+                        filename=filename,
+                        content=content,
+                    )
                 )
-                for template in template_repo.list()
-            ]
+            return snapshots
 
         comparison = CompareHotspotFilesHandler(
             device_repository=devices_repo,
             local_provider=local_provider,
             transfer_factory=FileTransferFactoryImpl.from_settings(settings),
             portal_base_url=settings.portal_base_url,
+            # Must render with the branch slug/key exactly like the router
+            # file, otherwise every alert re-raises despite a MATCH in the UI.
+            branch_repository=branch_repo,
         )
 
         devices, _ = devices_repo.list(

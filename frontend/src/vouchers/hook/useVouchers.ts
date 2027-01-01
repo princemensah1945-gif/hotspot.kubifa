@@ -29,6 +29,7 @@ function isAbortError(error: unknown): boolean {
 export interface VoucherFilters {
   planId?: number
   status?: VoucherStatus
+  search?: string
 }
 
 export interface UseVouchersResult {
@@ -52,12 +53,13 @@ export function useVouchers(filters: VoucherFilters): UseVouchersResult {
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
-  const { planId, status } = filters
+  const { planId, status, search } = filters
+  const trimmedSearch = search?.trim() || undefined
 
-  // A new filter always starts on page 1.
+  // A new filter or search always starts on page 1.
   useEffect(() => {
     setPageState(1)
-  }, [planId, status])
+  }, [planId, status, trimmedSearch])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -68,7 +70,7 @@ export function useVouchers(filters: VoucherFilters): UseVouchersResult {
 
     voucherService
       .list(
-        { page, pageSize: PAGE_SIZE, planId, status },
+        { page, pageSize: PAGE_SIZE, planId, status, search: trimmedSearch },
         controller.signal,
       )
       .then((response) => {
@@ -89,7 +91,7 @@ export function useVouchers(filters: VoucherFilters): UseVouchersResult {
       active = false
       controller.abort()
     }
-  }, [page, planId, status, reloadKey])
+  }, [page, planId, status, trimmedSearch, reloadKey])
 
   const setPage = useCallback((value: number) => {
     setPageState(Math.max(1, value))

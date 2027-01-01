@@ -23,6 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
+from app.alerts.domain.services.alert_service import AlertService
+from app.alerts.infrastructure.persistence.sqlalchemy.alert_repo import (
+    SqlAlchemyAlertRepository,
+)
 from app.branches.domain.repositories.branch_repository import BranchRepository
 from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
@@ -63,6 +67,10 @@ router = APIRouter(prefix="/devices", tags=["devices"])
 # ------------------------------------------------------------ composition ---
 def get_device_repository(session: Session = Depends(get_db)) -> DeviceRepository:
     return SqlAlchemyDeviceRepository(session)
+
+
+def get_alert_service(session: Session = Depends(get_db)) -> AlertService:
+    return AlertService(repository=SqlAlchemyAlertRepository(session))
 
 
 def get_template_repository() -> TemplateRepository:
@@ -121,9 +129,12 @@ def get_live_template_handler(
 def get_upload_template_handler(
     device_repository: DeviceRepository = Depends(get_device_repository),
     template_service: TemplateService = Depends(get_template_service),
+    alerts: AlertService = Depends(get_alert_service),
 ) -> UploadTemplateHandler:
     return UploadTemplateHandler(
-        device_repository=device_repository, template_service=template_service
+        device_repository=device_repository,
+        template_service=template_service,
+        alert_service=alerts,
     )
 
 
@@ -163,6 +174,7 @@ def get_compare_files_handler(
     ),
     transfer_factory: FileTransferFactoryImpl = Depends(get_file_transfer_factory),
     branches: BranchRepository = Depends(get_branch_repository),
+    alerts: AlertService = Depends(get_alert_service),
 ) -> CompareHotspotFilesHandler:
     return CompareHotspotFilesHandler(
         device_repository=device_repository,
@@ -170,6 +182,7 @@ def get_compare_files_handler(
         transfer_factory=transfer_factory,
         portal_base_url=portal_base_url(),
         branch_repository=branches,
+        alert_service=alerts,
     )
 
 

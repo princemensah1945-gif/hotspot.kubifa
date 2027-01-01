@@ -138,6 +138,7 @@ export interface LedgerParams {
   endDate?: string
   status?: LedgerStatus
   planId?: number
+  search?: string
   page?: number
   pageSize?: number
 }
@@ -218,6 +219,7 @@ export const financeService = {
     }
     if (params.status) query.set('status', params.status)
     if (params.planId !== undefined) query.set('plan_id', String(params.planId))
+    if (params.search?.trim()) query.set('search', params.search.trim())
     if (params.page !== undefined) query.set('page', String(params.page))
     if (params.pageSize !== undefined) {
       query.set('page_size', String(params.pageSize))

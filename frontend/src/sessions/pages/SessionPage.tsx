@@ -189,7 +189,7 @@ export function SessionPage() {
                 ) : null}
 
                 <Link
-                  to={portalPath}
+                  to={`${portalPath}?buy=1`}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--text)] px-4 py-3 text-xs font-bold uppercase tracking-[0.08em] text-[var(--text)] no-underline transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   {session.status === 'ACTIVE' ? 'Buy more time' : 'Buy a bundle'}

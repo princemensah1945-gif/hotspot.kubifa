@@ -14,7 +14,8 @@ import { ApiError, apiFetch } from '@/core/api/client'
 export interface PortalContextRequest {
   branch_slug: string
   portal_key: string
-  mac_address: string
+  /** Optional when the customer-session cookie identifies the device. */
+  mac_address?: string
 }
 
 export interface PortalContextResponse {

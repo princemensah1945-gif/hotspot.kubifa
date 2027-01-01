@@ -20,6 +20,10 @@ from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
 from app.admin.models import AdminUser
+from app.alerts.domain.services.alert_service import AlertService
+from app.alerts.infrastructure.persistence.sqlalchemy.alert_repo import (
+    SqlAlchemyAlertRepository,
+)
 from app.core.config import get_settings
 from app.devices.domain.repositories.device_repository import DeviceRepository
 from app.devices.infrastructure.network.file_transfer import FileTransferFactoryImpl
@@ -108,6 +112,10 @@ def get_transfer_factory() -> FileTransferFactoryImpl:
     return FileTransferFactoryImpl.from_settings(get_settings())
 
 
+def get_alert_service(session: Session = Depends(get_db)) -> AlertService:
+    return AlertService(repository=SqlAlchemyAlertRepository(session))
+
+
 def get_list_handler(
     repository: TemplateRepository = Depends(get_template_repository),
 ) -> ListTemplatesHandler:
@@ -151,6 +159,7 @@ def get_apply_handler(
     devices: DeviceRepository = Depends(get_device_repository),
     branches: BranchRepository = Depends(get_branch_repository),
     transfer_factory: FileTransferFactoryImpl = Depends(get_transfer_factory),
+    alerts: AlertService = Depends(get_alert_service),
 ) -> ApplyTemplateToDeviceHandler:
     return ApplyTemplateToDeviceHandler(
         template_repository=repository,
@@ -158,6 +167,7 @@ def get_apply_handler(
         transfer_factory=transfer_factory,
         portal_base_url=portal_base_url(),
         branch_repository=branches,
+        alert_service=alerts,
     )
 
 
