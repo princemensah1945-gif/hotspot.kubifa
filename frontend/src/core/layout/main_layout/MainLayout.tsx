@@ -1,5 +1,6 @@
 import { Outlet, useParams } from 'react-router-dom'
 
+import { TOWER_BACKGROUND_URL } from '@/core/background'
 import { Footer } from '@/core/component/Footer'
 import { Header } from '@/core/component/Header'
 import { styles } from '@/core/global_theme/styles'
@@ -8,20 +9,25 @@ import { styles } from '@/core/global_theme/styles'
  * Visitor-facing shell: one white panel on a light page, with the shared
  * header and footer. Auth pages keep their own centred AuthLayout.
  *
- * `useParams` resolves the CHILD route's params, so on `/b/:branchId` the
- * header knows a branch is in context and drops the admin Login button. On `/`
- * (the owner portal) there is no branch, so Login is shown.
+ * `useParams` resolves the CHILD route's params, so on
+ * `/:branchSlug/:portalKey` the header knows a branch portal is in context
+ * and drops the admin Login button. On `/` (the owner portal) there is no
+ * branch, so Login is shown.
  */
 export function MainLayout() {
-  const { branchId } = useParams<{ branchId?: string }>()
-  const isBranchPortal = Boolean(branchId)
+  const { branchId, branchSlug, portalKey } = useParams<{
+    branchId?: string
+    branchSlug?: string
+    portalKey?: string
+  }>()
+  const isBranchPortal = Boolean(branchId || (branchSlug && portalKey))
 
   if (isBranchPortal) {
     return (
       <div
         className="relative min-h-screen w-full overflow-hidden bg-black text-white"
         style={{
-          backgroundImage: "url('/tower_b.jpg')",
+          backgroundImage: `url("${TOWER_BACKGROUND_URL}")`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
         }}
@@ -59,7 +65,7 @@ export function MainLayout() {
   return (
     <div className="min-h-screen bg-[var(--bg-soft)]">
       <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col overflow-hidden border border-[var(--text)] bg-[var(--bg-main)]">
-        <Header showLogin={!branchId} />
+        <Header showLogin={!isBranchPortal} />
 
         <main className={`flex-1 ${styles.padding.main}`}>
           <Outlet />

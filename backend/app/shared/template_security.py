@@ -13,15 +13,23 @@ from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
+from app.shared.background_asset import background_image_data_uri
+
 PORTAL_PLACEHOLDER = "{{PORTAL_BASE_URL}}"
 BRAND_PLACEHOLDER = "{{BRAND_NAME}}"
 BRANCH_PLACEHOLDER = "{{BRANCH_ID}}"
+BRANCH_SLUG_PLACEHOLDER = "{{BRANCH_SLUG}}"
+PORTAL_KEY_PLACEHOLDER = "{{PORTAL_KEY}}"
+BACKGROUND_IMAGE_PLACEHOLDER = "{{BACKGROUND_IMAGE}}"
 LEGACY_PORTAL_URL_PLACEHOLDER = "{{PORTAL_URL}}"
 
 _ALLOWED_PLACEHOLDERS = {
     PORTAL_PLACEHOLDER,
     BRAND_PLACEHOLDER,
     BRANCH_PLACEHOLDER,
+    BRANCH_SLUG_PLACEHOLDER,
+    PORTAL_KEY_PLACEHOLDER,
+    BACKGROUND_IMAGE_PLACEHOLDER,
     LEGACY_PORTAL_URL_PLACEHOLDER,
 }
 
@@ -53,7 +61,10 @@ _URL_ATTRS = {"href", "src", "action", "poster"}
 _META_REFRESH = re.compile(
     r"^\s*0\s*;\s*url\s*=\s*"
     r"("
-    r"{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?"
+    r"{{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}}"
+    r"(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?"
+    r"(?:\?(?:logged_out=1|mac=\$\(mac\)))?"
+    r"|{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?"
     r"(?:\?(?:logged_out=1|mac=\$\(mac\)))?"
     r"|{{PORTAL_BASE_URL}}/status"
     r")\s*$",
@@ -192,7 +203,8 @@ class _TemplateValidator(HTMLParser):
             content = attr_map.get("content", "")
             if not _META_REFRESH.match(content):
                 self.errors.append(
-                    "Meta refresh may only redirect to {{PORTAL_BASE_URL}}/b/{{BRANCH_ID}} or {{PORTAL_BASE_URL}}/status."
+                    "Meta refresh may only redirect to {{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}}, "
+                    "{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}} or {{PORTAL_BASE_URL}}/status."
                 )
         if name == "style":
             self._in_style = True
@@ -252,6 +264,8 @@ def render_template_content(
     portal_base_url: str,
     branch_id: int | None = None,
     brand_name: str | None = None,
+    branch_slug: str | None = None,
+    portal_key: str | None = None,
     *,
     allow_local_http: bool = True,
 ) -> str:
@@ -260,6 +274,25 @@ def render_template_content(
     base = validate_portal_base_url(
         portal_base_url, allow_local_http=allow_local_http
     )
+
+    slug = str(branch_slug or "").strip().lower()
+    key = str(portal_key or "").strip().lower()
+    has_portal_identity = bool(slug and key)
+    if has_portal_identity:
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", slug):
+            raise TemplateSecurityError("Branch slug is invalid.")
+        if not re.fullmatch(r"[a-z0-9]{32}", key):
+            raise TemplateSecurityError("Portal key must be 32 alphanumeric characters.")
+        content = content.replace(BRANCH_SLUG_PLACEHOLDER, escape(slug, quote=True))
+        content = content.replace(PORTAL_KEY_PLACEHOLDER, escape(key, quote=True))
+        portal_part = f"{slug}/{key}"
+    else:
+        content = content.replace(
+            f"/{BRANCH_SLUG_PLACEHOLDER}/{PORTAL_KEY_PLACEHOLDER}", ""
+        )
+        content = content.replace(BRANCH_SLUG_PLACEHOLDER, "")
+        content = content.replace(PORTAL_KEY_PLACEHOLDER, "")
+        portal_part = ""
 
     if branch_id is None:
         content = content.replace(f"/b/{BRANCH_PLACEHOLDER}", "")
@@ -272,6 +305,9 @@ def render_template_content(
         content = content.replace(BRANCH_PLACEHOLDER, branch_part)
 
     content = content.replace(PORTAL_PLACEHOLDER, escape(base, quote=True))
+    content = content.replace(
+        BACKGROUND_IMAGE_PLACEHOLDER, background_image_data_uri()
+    )
     if brand_name is None:
         from app.shared.branding import get_brand_name
 
@@ -279,7 +315,12 @@ def render_template_content(
     else:
         brand = brand_name
     content = content.replace(BRAND_PLACEHOLDER, escape(brand, quote=True))
-    legacy = f"{base}/b/{branch_part}" if branch_part else base
+    if portal_part:
+        legacy = f"{base}/{portal_part}"
+    elif branch_part:
+        legacy = f"{base}/b/{branch_part}"
+    else:
+        legacy = base
     return content.replace(
         LEGACY_PORTAL_URL_PLACEHOLDER, escape(legacy, quote=True)
     )

@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     # -------------------------------------------------- devices / portal ----
     # Walled-garden target the router redirects hotspot clients to.
     portal_base_url: str = Field(default="http://localhost:8000")
+    # Temporary rollout compatibility: redirect old /b/<branch-id> bookmarks
+    # to the new /<branch-slug>/<portal-key> URL. Set false after routers and
+    # bookmarks have migrated.
+    portal_legacy_branch_redirect: bool = Field(default=True)
     # Configurable brand shown in hotspot templates/admin UI.
     hotspot_brand_name: str = Field(default="Kubifa Hotspot")
     # Comma-separated admin emails allowed to create/edit/push templates.

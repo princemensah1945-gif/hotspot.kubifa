@@ -38,6 +38,7 @@ export function BranchesPage() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [portalNotice, setPortalNotice] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<{
     branch: Branch
     action: 'delete' | 'toggle'
@@ -95,6 +96,40 @@ export function BranchesPage() {
     setConfirming(null)
     setConfirmError(null)
   }, [busyId])
+
+  const handleCopyPortal = useCallback(async (branch: Branch) => {
+    const url =
+      branch.portal_url ||
+      `${window.location.origin}/${branch.branch_slug}/${branch.portal_key}`
+    setPortalNotice(null)
+    setActionError(null)
+    try {
+      await navigator.clipboard.writeText(url)
+      setPortalNotice(`Copied portal URL: ${url}`)
+    } catch {
+      setActionError(`Could not copy automatically: ${url}`)
+    }
+  }, [])
+
+  const handleRegeneratePortal = useCallback(
+    async (branch: Branch) => {
+      setBusyId(branch.id)
+      setActionError(null)
+      setPortalNotice(null)
+      try {
+        const updated = await branchService.regeneratePortalKey(branch.id)
+        setPortalNotice(
+          `New portal URL for ${updated.name}: ${updated.portal_url}`,
+        )
+        refresh()
+      } catch (caught: unknown) {
+        setActionError(branchErrorMessage(caught))
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [refresh],
+  )
 
   const handleConfirm = useCallback(async () => {
     if (!confirming) return
@@ -160,6 +195,8 @@ export function BranchesPage() {
           isLoading={isLoading}
           busyId={busyId}
           onEdit={openEdit}
+          onCopyPortal={(branch) => void handleCopyPortal(branch)}
+          onRegeneratePortal={(branch) => void handleRegeneratePortal(branch)}
           onToggle={(branch) => openConfirm(branch, 'toggle')}
           onDelete={(branch) => openConfirm(branch, 'delete')}
           onAdd={openCreate}
@@ -191,6 +228,14 @@ export function BranchesPage() {
                   className="m-0 border-b border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,white)] px-5 py-3 text-sm text-[var(--danger)]"
                 >
                   {actionError}
+                </p>
+              ) : null}
+              {portalNotice ? (
+                <p
+                  role="status"
+                  className="m-0 border-b border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_8%,white)] px-5 py-3 text-sm text-[var(--main-dark)]"
+                >
+                  {portalNotice}
                 </p>
               ) : null}
             </>

@@ -32,6 +32,8 @@ _VOUCHER_SQL = text(
            v.plan_type,
            b.name AS branch_name,
            b.location AS branch_location,
+           b.branch_slug AS branch_slug,
+           b.portal_key AS portal_key,
            p.name AS plan_name
       FROM vouchers v
       LEFT JOIN branches b ON b.id = v.branch_id

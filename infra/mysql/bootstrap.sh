@@ -128,6 +128,33 @@ ensure_decimal_mbps_column() {
 	fi
 }
 
+# Public portal identity: /<branch_slug>/<32-char portal_key>. Existing rows
+# are backfilled below; the backend also repairs any blanks on startup.
+add_column_if_missing branches branch_slug "VARCHAR(64) NULL" name
+add_column_if_missing branches portal_key "VARCHAR(32) NULL" branch_slug
+echo "db-init: backfilling branches.branch_slug and branches.portal_key"
+mysql_app -e "UPDATE branches
+  SET branch_slug = LOWER(TRIM(BOTH '-' FROM REGEXP_REPLACE(name, '[^a-zA-Z0-9]+', '-')))
+  WHERE branch_slug IS NULL OR branch_slug = ''";
+mysql_app -e "UPDATE branches
+  SET branch_slug = CONCAT('branch-', id)
+  WHERE branch_slug IS NULL OR branch_slug = ''";
+mysql_app -e "UPDATE branches
+  SET portal_key = LOWER(MD5(CONCAT(UUID(), ':', id, ':', RAND())))
+  WHERE portal_key IS NULL OR portal_key = ''";
+mysql_app -e "ALTER TABLE branches MODIFY COLUMN branch_slug VARCHAR(64) NOT NULL, MODIFY COLUMN portal_key VARCHAR(32) NOT NULL";
+add_index_if_missing branches ix_branches_branch_slug "(branch_slug)"
+add_unique_index_if_missing() {
+	table="$1"; index="$2"; columns="$3"
+	exists=$(mysql_app -N -e "SELECT COUNT(*) FROM information_schema.STATISTICS
+	  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$table' AND INDEX_NAME = '$index'")
+	if [ "$exists" = "0" ]; then
+		echo "db-init: adding unique index $index on $table"
+		mysql_app -e "ALTER TABLE \`$table\` ADD UNIQUE INDEX \`$index\` $columns;"
+	fi
+}
+add_unique_index_if_missing branches uq_branches_portal_key "(portal_key)"
+
 # Per-branch PCQ queue types: 0 = no per-user cap; buffer in KiB
 # (50 KiB per expected concurrent user, 15000 ~ 300 users).
 add_column_if_missing branches pcq_download_rate "INT NOT NULL DEFAULT 0" download_capacity_mbps

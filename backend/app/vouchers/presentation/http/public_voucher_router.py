@@ -23,6 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.admin.controller import get_rate_limiter
 from app.branches.domain.repositories.branch_repository import BranchRepository
+from app.branches.domain.services.portal_identity import (
+    branch_portal_path,
+    is_valid_portal_key,
+)
 from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
 from app.dashboard.domain.value_objects.dashboard_metrics import (
@@ -496,13 +500,18 @@ def _issue_portal_session(
 class PortalContextRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    branch_id: int = Field(gt=0)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
+    # Legacy numeric selector retained for old router/bookmark clients only.
+    branch_id: int | None = Field(default=None, gt=0)
     mac_address: str = Field(min_length=1, max_length=32)
 
 
 class PortalContextResponse(BaseModel):
     portal_token: str
     branch_id: int
+    branch_slug: str = ""
+    portal_key: str = ""
     mac_address: str
     expires_in: int
 
@@ -512,6 +521,8 @@ class PurchaseRequest(BaseModel):
 
     plan_id: int = Field(gt=0)
     portal_token: str = Field(min_length=16, max_length=512)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
     phone: str | None = Field(
         default=None,
         max_length=32,
@@ -541,6 +552,8 @@ class RedeemRequest(BaseModel):
 
     voucher_code: str = Field(min_length=1, max_length=64)
     portal_token: str = Field(min_length=16, max_length=512)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
     phone: str | None = Field(
         default=None,
         max_length=32,
@@ -563,6 +576,8 @@ class SwitchVoucherRequest(BaseModel):
     voucher_code: str = Field(min_length=1, max_length=64)
     switch_secret: str = Field(min_length=1, max_length=32)
     portal_token: str = Field(min_length=16, max_length=512)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
 
     @field_validator("switch_secret")
     @classmethod
@@ -586,7 +601,9 @@ class TrialOtpRequest(BaseModel):
 
     phone: str = Field(min_length=1, max_length=32)
     plan_id: int = Field(gt=0)
-    branch_id: int = Field(gt=0)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
+    branch_id: int | None = Field(default=None, gt=0)
     portal_token: str = Field(min_length=16, max_length=512)
 
 
@@ -595,7 +612,9 @@ class TrialOtpVerifyRequest(BaseModel):
 
     phone: str = Field(min_length=1, max_length=32)
     plan_id: int = Field(gt=0)
-    branch_id: int = Field(gt=0)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
+    branch_id: int | None = Field(default=None, gt=0)
     code: str = Field(min_length=4, max_length=12)
 
 
@@ -604,6 +623,8 @@ class HandoffRequest(BaseModel):
 
     voucher_code: str = Field(min_length=1, max_length=64)
     handoff_token: str = Field(min_length=8, max_length=256)
+    branch_slug: str | None = Field(default=None, max_length=64)
+    portal_key: str | None = Field(default=None, max_length=64)
 
 
 class HandoffResponse(BaseModel):
@@ -657,6 +678,49 @@ def _context_branch_id(context: dict) -> int:
     if branch_id <= 0:
         raise VoucherError("Portal context branch is invalid.")
     return branch_id
+
+
+def _resolve_portal_branch_or_404(
+    branches: BranchRepository, branch_slug: str, portal_key: str
+):
+    if not is_valid_portal_key(portal_key):
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    branch = branches.get_by_portal(
+        branch_slug=branch_slug, portal_key=portal_key
+    )
+    if branch is None or not branch.is_active:
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    return branch
+
+
+def _require_context_branch(
+    branches: BranchRepository,
+    context: dict,
+    *,
+    branch_slug: str | None = None,
+    portal_key: str | None = None,
+):
+    if branches is None or not callable(getattr(branches, "get", None)):
+        # Direct unit calls with a monkeypatched signed context.
+        return None
+    branch_id = _context_branch_id(context)
+    if branch_slug is not None or portal_key is not None:
+        branch = _resolve_portal_branch_or_404(
+            branches, branch_slug or "", portal_key or ""
+        )
+        if int(branch.id or 0) != branch_id:
+            raise HTTPException(status_code=404, detail="Branch portal not found.")
+        return branch
+    branch = branches.get(branch_id)
+    if branch is None or not branch.is_active:
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    token_slug = str(context.get("branch_slug") or "")
+    token_key = str(context.get("portal_key") or "")
+    if token_slug and token_key and (
+        branch.branch_slug != token_slug or branch.portal_key != token_key
+    ):
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    return branch
 
 
 def _voucher_active_macs(vouchers: VoucherRepository, voucher: object) -> set[str]:
@@ -749,22 +813,37 @@ def portal_context(
     verifier: RouterMacVerifier = Depends(get_trial_verifier),
 ) -> PortalContextResponse:
     mac = MacAddress(payload.mac_address)
-    branch = branches.get(payload.branch_id)
-    if branch is None or not branch.is_active:
-        raise VoucherError("The selected hotspot branch is not available.")
-    if not verifier.verify(branch_id=payload.branch_id, mac=mac):
+    if payload.branch_slug is not None or payload.portal_key is not None:
+        branch = _resolve_portal_branch_or_404(
+            branches,
+            payload.branch_slug or "",
+            payload.portal_key or "",
+        )
+    elif payload.branch_id is not None:
+        branch = branches.get(payload.branch_id)
+        if branch is None or not branch.is_active:
+            raise HTTPException(
+                status_code=404, detail="Branch portal not found."
+            )
+    else:
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    if not verifier.verify(branch_id=int(branch.id or 0), mac=mac):
         raise VoucherError(
             "This device is not connected to the selected hotspot."
         )
     token = issue_portal_context_token(
-        branch_id=payload.branch_id,
+        branch_id=int(branch.id or 0),
         mac=mac.value,
         client_ip=_client_ip(request),
         ttl_seconds=600,
+        branch_slug=branch.branch_slug,
+        portal_key=branch.portal_key,
     )
     return PortalContextResponse(
         portal_token=token,
-        branch_id=payload.branch_id,
+        branch_id=int(branch.id or 0),
+        branch_slug=branch.branch_slug,
+        portal_key=branch.portal_key,
         mac_address=mac.value,
         expires_in=600,
     )
@@ -781,6 +860,7 @@ def purchase(
     response: Response,
     request: Request,
     devices=Depends(get_device_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     payment: ExpressPayGateway = Depends(get_payment_gateway),
@@ -793,7 +873,15 @@ def purchase(
 ) -> PurchaseResponse:
     context = _require_portal_context(request, payload.portal_token)
     mac = _context_mac(context)
-    context_branch_id = _context_branch_id(context)
+    branch = _require_context_branch(
+        branches,
+        context,
+        branch_slug=payload.branch_slug,
+        portal_key=payload.portal_key,
+    )
+    context_branch_id = (
+        int(branch.id or 0) if branch is not None else _context_branch_id(context)
+    )
 
     purchase_keys = [public_purchase_mac_key(mac.value)]
     if payload.phone:
@@ -967,6 +1055,7 @@ def purchase(
     )
     return_url = _payment_return_url(
         base=settings.expresspay_return_url,
+        branch=branch,
         branch_id=int(plan.branch_id),
         mac=mac.value,
         reference=reference,
@@ -1004,6 +1093,7 @@ def _payment_return_url(
     *,
     base: str,
     branch_id: int,
+    branch=None,
     mac: str,
     reference: str,
     payment_token: str,
@@ -1020,8 +1110,13 @@ def _payment_return_url(
     cleaned = (base or "").strip()
     if not cleaned:
         return None
+    portal_path = (
+        branch_portal_path(branch.branch_slug, branch.portal_key)
+        if branch is not None
+        else f"/b/{int(branch_id)}"
+    )
     return (
-        f"{cleaned.rstrip('/')}/b/{int(branch_id)}"
+        f"{cleaned.rstrip('/')}{portal_path}"
         f"/pay/{reference}/{payment_token}"
     )
 
@@ -1219,6 +1314,7 @@ def redeem(
     request: Request,
     response: Response,
     devices=Depends(get_device_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
     handler: RedeemVoucherHandler = Depends(get_redeem_handler),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     plans: PlanRepository = Depends(get_plan_repository),
@@ -1229,7 +1325,15 @@ def redeem(
 ) -> RedeemResponse:
     context = _require_portal_context(request, payload.portal_token)
     mac = _context_mac(context)
-    context_branch_id = _context_branch_id(context)
+    branch = _require_context_branch(
+        branches,
+        context,
+        branch_slug=payload.branch_slug,
+        portal_key=payload.portal_key,
+    )
+    context_branch_id = (
+        int(branch.id or 0) if branch is not None else _context_branch_id(context)
+    )
 
     # Strict canonicalization: SQLi/special-char payloads are rejected here,
     # before any voucher lookup or rate-limit key touches the database.
@@ -1349,6 +1453,7 @@ def switch_voucher_session(
     response: Response,
     session=Depends(get_db),
     devices=Depends(get_device_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     handler: SwitchVoucherSessionHandler = Depends(get_switch_voucher_handler),
@@ -1359,7 +1464,15 @@ def switch_voucher_session(
 ) -> SwitchVoucherResponse:
     context = _require_portal_context(request, payload.portal_token)
     mac = _context_mac(context)
-    context_branch_id = _context_branch_id(context)
+    branch = _require_context_branch(
+        branches,
+        context,
+        branch_slug=payload.branch_slug,
+        portal_key=payload.portal_key,
+    )
+    context_branch_id = (
+        int(branch.id or 0) if branch is not None else _context_branch_id(context)
+    )
     canonical = _validated_voucher_code(payload.voucher_code)
 
     settings = get_settings()
@@ -1466,15 +1579,26 @@ def _require_trial_plan(plans: PlanRepository, plan_id: int) -> object:
 def request_trial_otp(
     payload: TrialOtpRequest,
     request: Request,
+    branches: BranchRepository = Depends(get_branch_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
     sms=Depends(get_sms_gateway),
 ) -> dict[str, bool]:
     context = _require_portal_context(request, payload.portal_token)
     mac = _context_mac(context)
-    context_branch_id = _context_branch_id(context)
+    branch = _require_context_branch(
+        branches,
+        context,
+        branch_slug=payload.branch_slug,
+        portal_key=payload.portal_key,
+    )
+    context_branch_id = (
+        int(branch.id or 0) if branch is not None else _context_branch_id(context)
+    )
     plan = _require_trial_plan(plans, payload.plan_id)
-    if plan.branch_id != payload.branch_id or plan.branch_id != context_branch_id:
+    if payload.branch_id is not None and payload.branch_id != context_branch_id:
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
+    if plan.branch_id != context_branch_id:
         raise VoucherError("The selected trial does not belong to this branch.")
     phone = normalise_phone_e164(payload.phone)
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -1496,11 +1620,28 @@ def request_trial_otp(
 )
 def verify_trial_otp(
     payload: TrialOtpVerifyRequest,
+    branches: BranchRepository = Depends(get_branch_repository),
     plans: PlanRepository = Depends(get_plan_repository),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
 ) -> dict[str, bool]:
+    if payload.branch_slug is not None or payload.portal_key is not None:
+        branch = _resolve_portal_branch_or_404(
+            branches,
+            payload.branch_slug or "",
+            payload.portal_key or "",
+        )
+        branch_id = int(branch.id or 0)
+    elif payload.branch_id is not None:
+        branch = branches.get(payload.branch_id)
+        if branch is None or not branch.is_active:
+            raise HTTPException(
+                status_code=404, detail="Branch portal not found."
+            )
+        branch_id = int(branch.id or 0)
+    else:
+        raise HTTPException(status_code=404, detail="Branch portal not found.")
     plan = _require_trial_plan(plans, payload.plan_id)
-    if plan.branch_id != payload.branch_id:
+    if plan.branch_id != branch_id:
         raise VoucherError("The selected trial does not belong to this branch.")
     phone = normalise_phone_e164(payload.phone)
     if not vouchers.verify_phone_otp(
@@ -1600,6 +1741,15 @@ def handoff(
         raise HTTPException(status_code=403, detail="Handoff token is invalid or expired.")
     voucher.ensure_radius_credentials()
     branch = branches.get(voucher.branch_id)
+    if payload.branch_slug is not None or payload.portal_key is not None:
+        resolved = _resolve_portal_branch_or_404(
+            branches,
+            payload.branch_slug or "",
+            payload.portal_key or "",
+        )
+        if int(resolved.id or 0) != int(voucher.branch_id):
+            raise HTTPException(status_code=404, detail="Branch portal not found.")
+        branch = resolved
     # The browser must post to the router address on the client's own hotspot
     # subnet; the device's management/tunnel IP is not reachable from the VLAN.
     login_url = resolve_router_login_url(

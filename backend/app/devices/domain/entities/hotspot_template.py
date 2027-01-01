@@ -28,6 +28,7 @@ from typing import Literal
 
 from app.devices.domain.exceptions import InvalidTemplateName
 from app.shared.template_security import (
+    BACKGROUND_IMAGE_PLACEHOLDER,
     TemplateSecurityError,
     render_template_content,
 )
@@ -40,8 +41,12 @@ BRAND_PLACEHOLDER = "{{BRAND_NAME}}"
 
 #: The device's branch - same name as the `devices.branch_id` column.
 BRANCH_PLACEHOLDER = "{{BRANCH_ID}}"
+BRANCH_SLUG_PLACEHOLDER = "{{BRANCH_SLUG}}"
+PORTAL_KEY_PLACEHOLDER = "{{PORTAL_KEY}}"
 
-#: Deprecated alias for `{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}`.
+#: Inlined compressed tower background, so router-served pages paint offline.
+
+#: Deprecated alias for the branch's public portal URL.
 LEGACY_PORTAL_URL_PLACEHOLDER = "{{PORTAL_URL}}"
 
 #: A bare filename with an html extension. No slashes, no traversal.
@@ -71,6 +76,8 @@ class HotspotTemplate:
     def has_portal_placeholder(self) -> bool:
         return (
             PORTAL_PLACEHOLDER in self.content
+            or BRANCH_SLUG_PLACEHOLDER in self.content
+            or PORTAL_KEY_PLACEHOLDER in self.content
             or LEGACY_PORTAL_URL_PLACEHOLDER in self.content
         )
 
@@ -79,6 +86,8 @@ class HotspotTemplate:
         return (
             self.content.count(PORTAL_PLACEHOLDER)
             + self.content.count(BRANCH_PLACEHOLDER)
+            + self.content.count(BRANCH_SLUG_PLACEHOLDER)
+            + self.content.count(PORTAL_KEY_PLACEHOLDER)
             + self.content.count(LEGACY_PORTAL_URL_PLACEHOLDER)
             + self.content.count(BRAND_PLACEHOLDER)
         )
@@ -88,6 +97,8 @@ class HotspotTemplate:
         portal_base_url: str,
         branch_id: int | None = None,
         brand_name: str | None = None,
+        branch_slug: str | None = None,
+        portal_key: str | None = None,
     ) -> str:
         """Return the content with the portal placeholders substituted.
 
@@ -106,6 +117,8 @@ class HotspotTemplate:
                 portal_base_url,
                 branch_id,
                 brand_name,
+                branch_slug=branch_slug,
+                portal_key=portal_key,
                 allow_local_http=True,
             )
         except TemplateSecurityError as exc:

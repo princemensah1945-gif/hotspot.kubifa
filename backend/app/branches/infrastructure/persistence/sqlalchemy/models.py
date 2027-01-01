@@ -13,11 +13,16 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    event,
     func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.branches.domain.services.portal_identity import (
+    generate_portal_key,
+    slugify_branch_name,
+)
 from app.shared.persistence.base import Base
 
 
@@ -25,7 +30,9 @@ class BranchModel(Base):
     __tablename__ = "branches"
     __table_args__ = (
         Index("ix_branches_is_active", "is_active"),
+        Index("ix_branches_branch_slug", "branch_slug"),
         UniqueConstraint("name", name="uq_branches_name"),
+        UniqueConstraint("portal_key", name="uq_branches_portal_key"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -33,6 +40,13 @@ class BranchModel(Base):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     location: Mapped[str] = mapped_column(String(128), nullable=False)
+    # Public portal URL identity: /<branch_slug>/<32-char portal_key>.
+    branch_slug: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=text("''")
+    )
+    portal_key: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="", server_default=text("''")
+    )
     timezone: Mapped[str] = mapped_column(
         String(64), nullable=False, default="UTC", server_default=text("'UTC'")
     )
@@ -84,3 +98,12 @@ class BranchModel(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging helper
         return f"<BranchModel id={self.id} name={self.name!r}>"
+
+
+@event.listens_for(BranchModel, "before_insert")
+def _populate_portal_identity(_mapper, _connection, target: BranchModel) -> None:
+    """Ensure raw ORM inserts (tests/legacy code) also get a portal identity."""
+    if not (target.branch_slug or "").strip():
+        target.branch_slug = slugify_branch_name(target.name)
+    if not (target.portal_key or "").strip():
+        target.portal_key = generate_portal_key()

@@ -9,9 +9,11 @@ midnight in APP_TIMEZONE.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
+from app.branches.domain.repositories.branch_repository import BranchRepository
+from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
 from app.dashboard.domain.value_objects.dashboard_metrics import local_day_window
 from app.plans.application.queries.list_plans import ListPlansHandler, ListPlansQuery
@@ -69,9 +71,19 @@ def list_public_plans(
     branch_id: int | None = Query(
         default=None, ge=1, description="Filter the portal catalogue by branch."
     ),
+    branch_slug: str | None = Query(default=None, max_length=64),
+    portal_key: str | None = Query(default=None, max_length=64),
+    branches: BranchRepository = Depends(get_branch_repository),
     handler: ListPlansHandler = Depends(get_list_plans_handler),
     vouchers: VoucherRepository = Depends(get_voucher_repository),
 ) -> PublicPlanListResponse:
+    if branch_slug is not None or portal_key is not None:
+        branch = branches.get_by_portal(
+            branch_slug=branch_slug or "", portal_key=portal_key or ""
+        )
+        if branch is None or not branch.is_active:
+            raise HTTPException(status_code=404, detail="Branch portal not found.")
+        branch_id = int(branch.id or 0)
     result = handler.handle(
         ListPlansQuery(
             page=page,

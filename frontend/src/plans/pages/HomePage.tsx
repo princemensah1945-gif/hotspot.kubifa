@@ -29,8 +29,14 @@ export function HomePage() {
   useEffect(() => {
     const pending = readPendingPayment()
     if (!pending) return
+    const portalPath = pending.branchSlug && pending.portalKey
+      ? `/${pending.branchSlug}/${pending.portalKey}`
+      : pending.branchId
+        ? `/b/${pending.branchId}`
+        : ''
+    if (!portalPath) return
     navigate(
-      `/b/${pending.branchId}/pay/${pending.reference}/${pending.paymentToken}`,
+      `${portalPath}/pay/${pending.reference}/${pending.paymentToken}`,
       { replace: true },
     )
   }, [navigate])

@@ -69,7 +69,7 @@ export function TemplateFormModal({
             <p className={styles.modal.description}>
               {readOnly
                 ? 'Read-only view of the stored template.'
-                : 'Link back with {{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}. Both are replaced on push: the env origin and the device branch.'}
+                : 'Link back with {{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}}. All three are replaced on push: the env origin and the device branch portal identity.'}
             </p>
           </div>
           <button

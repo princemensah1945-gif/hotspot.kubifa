@@ -48,10 +48,14 @@ function sanitizePaymentToken(raw: string | null): string | null {
 async function connectVoucherToRouter(
   voucherCode: string,
   handoffToken: string,
+  branchSlug: string,
+  portalKey: string,
 ): Promise<void> {
   const handoff = await publicVoucherService.handoff({
     voucher_code: voucherCode,
     handoff_token: handoffToken,
+    branch_slug: branchSlug,
+    portal_key: portalKey,
   })
   if (!handoff.router_login_url) {
     throw new Error('Router login endpoint is not available')
@@ -65,34 +69,39 @@ async function connectVoucherToRouter(
   )
 }
 
+const BRANCH_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+const PORTAL_KEY_RE = /^[a-z0-9]{32}$/
+
 /**
- * Branch portal (`/b/:branchId`) - the page a hotspot client is redirected to.
+ * Branch portal (`/:branchSlug/:portalKey`) - the page a hotspot client is
+ * redirected to. Both path segments are validated by the backend together.
  *
  * It shows ONLY the plans assigned to that branch. Because the URL carries a
- * branch, this is the customer view: the header hides the admin Login button
- * (see `MainLayout`). The bare `/` route is the owner view and keeps Login.
+ * branch portal identity, this is the customer view: the header hides the
+ * admin Login button (see `MainLayout`). The bare `/` route is owner view.
  */
 export function BranchPortalPage() {
   const {
-    branchId: rawBranchId,
+    branchSlug: rawBranchSlug,
+    portalKey: rawPortalKey,
     paymentRef: routePaymentRef,
     paymentToken: routePaymentToken,
   } = useParams<{
-    branchId: string
+    branchSlug: string
+    portalKey: string
     paymentRef?: string
     paymentToken?: string
   }>()
   const [searchParams] = useSearchParams()
 
-  // Router hint only: it must be verified by the backend and exchanged for a
-  // signed context token before purchase/redeem is allowed.
-  const parsedBranchId = Number(rawBranchId)
-  const isValidBranch = Number.isInteger(parsedBranchId) && parsedBranchId > 0
-  useEffect(() => {
-    if (isValidBranch) rememberPortalBranch(parsedBranchId)
-  }, [isValidBranch, parsedBranchId])
+  const branchSlug = (rawBranchSlug ?? '').trim().toLowerCase()
+  const portalKey = (rawPortalKey ?? '').trim().toLowerCase()
+  const isValidBranch =
+    BRANCH_SLUG_RE.test(branchSlug) && PORTAL_KEY_RE.test(portalKey)
   const [pendingPayment] = useState(() =>
-    readPendingPayment(isValidBranch ? parsedBranchId : null),
+    readPendingPayment(
+      isValidBranch ? { branchSlug, portalKey } : null,
+    ),
   )
   // ExpressPay appends ?order-id=<ref>&token=<ws_token> to the return URL, so
   // the signed context comes from the path; query params are legacy fallbacks.
@@ -111,10 +120,24 @@ export function BranchPortalPage() {
   const macHint = searchParams.get('mac') ?? pendingPayment?.mac ?? ''
   const {
     portalToken,
+    branchId,
     macAddress,
     isLoading: isContextLoading,
     error: contextError,
-  } = usePortalContext(isValidBranch ? parsedBranchId : null, macHint)
+  } = usePortalContext(
+    isValidBranch ? branchSlug : null,
+    isValidBranch ? portalKey : null,
+    macHint,
+  )
+  useEffect(() => {
+    if (isValidBranch) {
+      rememberPortalBranch({
+        branchId: branchId ?? undefined,
+        branchSlug,
+        portalKey,
+      })
+    }
+  }, [isValidBranch, branchId, branchSlug, portalKey])
 
   const [paymentState, setPaymentState] = useState<
     'idle' | 'pending' | 'connecting' | 'done' | 'error'
@@ -138,7 +161,8 @@ export function BranchPortalPage() {
 
   // `null` = no branch in the URL; the hook then stays idle.
   const { plans, isLoading, error } = usePublicPlans(
-    isValidBranch ? parsedBranchId : null,
+    isValidBranch ? branchSlug : null,
+    isValidBranch ? portalKey : null,
   )
 
   /** Buy asks for the MoMo number first; checkout starts from the dialog. */
@@ -167,7 +191,8 @@ export function BranchPortalPage() {
     await publicPlanService.requestTrialOtp({
       phone,
       plan_id: selectedPlan.id,
-      branch_id: selectedPlan.branch_id,
+      branch_slug: branchSlug,
+      portal_key: portalKey,
       portal_token: portalToken,
     })
   }
@@ -177,7 +202,8 @@ export function BranchPortalPage() {
     const result = await publicPlanService.verifyTrialOtp({
       phone,
       plan_id: selectedPlan.id,
-      branch_id: selectedPlan.branch_id,
+      branch_slug: branchSlug,
+      portal_key: portalKey,
       code,
     })
     if (!result.verified) {
@@ -195,6 +221,8 @@ export function BranchPortalPage() {
       const result = await publicPlanService.purchase({
         plan_id: selectedPlan.id,
         portal_token: portalToken,
+        branch_slug: branchSlug,
+        portal_key: portalKey,
         // Named by the customer and stored on the ledger row: the webhook
         // uses it to SMS the voucher code after payment.
         phone,
@@ -216,7 +244,9 @@ export function BranchPortalPage() {
       const returnMac = macAddress ?? macHint
       if (result.payment_token && returnMac) {
         savePendingPayment({
-          branchId: parsedBranchId,
+          branchId: branchId ?? undefined,
+          branchSlug,
+          portalKey,
           mac: returnMac,
           reference: result.reference,
           paymentToken: result.payment_token,
@@ -255,11 +285,18 @@ export function BranchPortalPage() {
         voucher_code: voucherCode,
         switch_secret: switchSecret,
         portal_token: portalToken,
+        branch_slug: branchSlug,
+        portal_key: portalKey,
       })
       if (!result.handoff_token) {
         throw new Error('Missing handoff token')
       }
-      await connectVoucherToRouter(voucherCode, result.handoff_token)
+      await connectVoucherToRouter(
+        voucherCode,
+        result.handoff_token,
+        branchSlug,
+        portalKey,
+      )
       setSwitchInfo(null)
       setIsSwitching(false)
     } catch (cause) {
@@ -282,6 +319,8 @@ export function BranchPortalPage() {
       await connectVoucherToRouter(
         claimedVoucherCode,
         claimedHandoffToken,
+        branchSlug,
+        portalKey,
       )
     } catch (cause) {
       const reason =
@@ -325,6 +364,8 @@ export function BranchPortalPage() {
             await connectVoucherToRouter(
               result.voucher_code,
               result.handoff_token,
+              branchSlug,
+              portalKey,
             )
             clearPendingPayment()
             if (!cancelled) setPaymentState('done')
@@ -372,10 +413,10 @@ export function BranchPortalPage() {
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [isValidBranch, parsedBranchId, paymentRef, paymentToken])
+  }, [isValidBranch, branchSlug, portalKey, paymentRef, paymentToken])
 
-  // A malformed branch id (/b/abc, /b/0) is not a catalogue: send the visitor
-  // to the root portal instead of rendering an empty branch page.
+  // A malformed portal URL is not a catalogue: send the visitor to the
+  // root portal instead of rendering an empty branch page.
   if (!isValidBranch) return <Navigate to="/" replace />
 
   return (
@@ -416,6 +457,8 @@ export function BranchPortalPage() {
       <div className="mt-6 grid gap-5">
         <VoucherCard
           portalToken={portalToken}
+          branchSlug={branchSlug}
+          portalKey={portalKey}
           onSwitchRequired={handleSwitchRequired}
           variant="dark"
         />

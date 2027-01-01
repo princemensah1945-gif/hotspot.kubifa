@@ -21,6 +21,7 @@ from app.devices.domain.repositories.template_repository import TemplateReposito
 from app.shared.clock import utcnow
 
 if TYPE_CHECKING:  # typing only - the domain must not import infrastructure
+    from app.branches.domain.repositories.branch_repository import BranchRepository
     from app.devices.infrastructure.network.file_transfer import FileTransferFactory
 
 
@@ -50,11 +51,15 @@ class TemplateService:
         transfer_factory: "FileTransferFactory",
         portal_base_url: str,
         clock: Callable[[], datetime] = utcnow,
+        branch_repository: "BranchRepository | None" = None,
+        branches: "BranchRepository | None" = None,
+        branch_repo: "BranchRepository | None" = None,
     ) -> None:
         self._repository = repository
         self._transfer_factory = transfer_factory
         self._portal_base_url = portal_base_url
         self._clock = clock
+        self._branches = branch_repository or branches or branch_repo
 
     # ----------------------------------------------------------------- local --
     def list_files(self) -> list[str]:
@@ -94,9 +99,29 @@ class TemplateService:
             # the response reports it so the UI can warn.
             pass
 
-        # `{{BRANCH_ID}}` is resolved with THIS device's branch, so the router
-        # links hotspot clients to the right branch catalogue.
-        rendered = view.template.render(self._portal_base_url, device.branch_id)
+        # The device's branch resolves to `/<branch_slug>/<portal_key>` so
+        # the router links hotspot clients to the right public portal.
+        branch = (
+            self._branches.get(int(device.branch_id))
+            if self._branches is not None and device.branch_id is not None
+            else None
+        )
+        branch_slug = (
+            getattr(branch, "branch_slug", None)
+            if branch is not None
+            else getattr(device, "branch_slug", None)
+        )
+        portal_key = (
+            getattr(branch, "portal_key", None)
+            if branch is not None
+            else getattr(device, "portal_key", None)
+        )
+        rendered = view.template.render(
+            self._portal_base_url,
+            device.branch_id,
+            branch_slug=branch_slug,
+            portal_key=portal_key,
+        )
 
         transfer = self._transfer_factory(device)
         try:

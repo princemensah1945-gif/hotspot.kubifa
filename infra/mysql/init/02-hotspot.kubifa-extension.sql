@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE TABLE IF NOT EXISTS branches (
   id          BIGINT       NOT NULL AUTO_INCREMENT,
   name        VARCHAR(128) NOT NULL,
+  branch_slug VARCHAR(64)  NOT NULL,
+  portal_key  VARCHAR(32)  NOT NULL,
   location    VARCHAR(128) NOT NULL,
   timezone    VARCHAR(64)  NOT NULL DEFAULT 'UTC',
   subnet      VARCHAR(32)  DEFAULT NULL,
@@ -98,6 +100,8 @@ CREATE TABLE IF NOT EXISTS branches (
                                 ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_branches_name (name),
+  UNIQUE KEY uq_branches_portal_key (portal_key),
+  KEY ix_branches_branch_slug (branch_slug),
   KEY ix_branches_is_active (is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 

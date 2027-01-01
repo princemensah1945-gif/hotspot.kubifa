@@ -184,6 +184,8 @@ class CustomerSessionResponse(BaseModel):
     branch_id: int | None
     branch_name: str | None = None
     branch_location: str | None = None
+    branch_slug: str | None = None
+    portal_key: str | None = None
     voucher_code: str | None
     billing: str | None
     max_devices: int | None

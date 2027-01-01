@@ -12,13 +12,16 @@
 import { ApiError, apiFetch } from '@/core/api/client'
 
 export interface PortalContextRequest {
-  branch_id: number
+  branch_slug: string
+  portal_key: string
   mac_address: string
 }
 
 export interface PortalContextResponse {
   portal_token: string
   branch_id: number
+  branch_slug: string
+  portal_key: string
   mac_address: string
   expires_in: number
 }
@@ -26,6 +29,8 @@ export interface PortalContextResponse {
 export interface RedeemRequest {
   voucher_code: string
   portal_token: string
+  branch_slug?: string
+  portal_key?: string
   /** Only needed by free-trial plans; voucher-card redemption omits it. */
   phone?: string
 }
@@ -43,6 +48,8 @@ export interface SwitchDeviceRequest {
   voucher_code: string
   switch_secret: string
   portal_token: string
+  branch_slug?: string
+  portal_key?: string
 }
 
 export interface SwitchDeviceResponse {
@@ -64,6 +71,8 @@ export interface SwitchRequiredInfo {
 export interface HandoffRequest {
   voucher_code: string
   handoff_token: string
+  branch_slug?: string
+  portal_key?: string
 }
 
 export interface HandoffResponse {

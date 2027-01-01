@@ -74,6 +74,8 @@ function formatVoucherCode(raw: string): string {
  */
 interface VoucherCardProps {
   portalToken?: string | null
+  branchSlug?: string | null
+  portalKey?: string | null
   onSwitchRequired?: (info: SwitchRequiredInfo) => void
   /** `dark` renders the glass card over the tower background (branch portal). */
   variant?: 'light' | 'dark'
@@ -81,6 +83,8 @@ interface VoucherCardProps {
 
 export function VoucherCard({
   portalToken = null,
+  branchSlug = null,
+  portalKey = null,
   onSwitchRequired,
   variant = 'light',
 }: VoucherCardProps = {}) {
@@ -131,6 +135,8 @@ export function VoucherCard({
       const redeemed = await publicVoucherService.redeem({
         voucher_code: cleaned,
         portal_token: portalToken,
+        branch_slug: branchSlug ?? undefined,
+        portal_key: portalKey ?? undefined,
       })
       if (!redeemed.handoff_token) {
         throw new Error('Missing handoff token')
@@ -138,6 +144,8 @@ export function VoucherCard({
       const handoff = await publicVoucherService.handoff({
         voucher_code: cleaned,
         handoff_token: redeemed.handoff_token,
+        branch_slug: branchSlug ?? undefined,
+        portal_key: portalKey ?? undefined,
       })
       if (!handoff.router_login_url) {
         throw new Error('Router login endpoint is not available')

@@ -293,4 +293,4 @@ export function TemplatesPage() {
 }
 
 const PORTAL_PLACEHOLDER_NOTE =
-  '{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}} injected on push'
+  '{{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}} injected on push'

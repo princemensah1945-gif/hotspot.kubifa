@@ -4,6 +4,9 @@ import { publicVoucherService } from '@/vouchers/service/publicVoucherService'
 
 interface PortalContextState {
   portalToken: string | null
+  branchId: number | null
+  branchSlug: string | null
+  portalKey: string | null
   macAddress: string | null
   isLoading: boolean
   error: string | null
@@ -11,6 +14,9 @@ interface PortalContextState {
 
 const EMPTY: PortalContextState = {
   portalToken: null,
+  branchId: null,
+  branchSlug: null,
+  portalKey: null,
   macAddress: null,
   isLoading: false,
   error: null,
@@ -22,13 +28,14 @@ const EMPTY: PortalContextState = {
  * that token; raw query-string MAC values are never submitted as proof.
  */
 export function usePortalContext(
-  branchId: number | null,
+  branchSlug: string | null,
+  portalKey: string | null,
   macHint: string,
 ): PortalContextState {
   const [state, setState] = useState<PortalContextState>(EMPTY)
 
   useEffect(() => {
-    if (!branchId || !macHint.trim()) {
+    if (!branchSlug || !portalKey || !macHint.trim()) {
       setState(EMPTY)
       return
     }
@@ -38,13 +45,20 @@ export function usePortalContext(
 
     publicVoucherService
       .portalContext(
-        { branch_id: branchId, mac_address: macHint.trim() },
+        {
+          branch_slug: branchSlug,
+          portal_key: portalKey,
+          mac_address: macHint.trim(),
+        },
         controller.signal,
       )
       .then((context) => {
         if (controller.signal.aborted) return
         setState({
           portalToken: context.portal_token,
+          branchId: context.branch_id,
+          branchSlug: context.branch_slug || branchSlug,
+          portalKey: context.portal_key || portalKey,
           macAddress: context.mac_address,
           isLoading: false,
           error: null,
@@ -53,8 +67,7 @@ export function usePortalContext(
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return
         setState({
-          portalToken: null,
-          macAddress: null,
+          ...EMPTY,
           isLoading: false,
           error:
             cause instanceof Error
@@ -64,7 +77,7 @@ export function usePortalContext(
       })
 
     return () => controller.abort()
-  }, [branchId, macHint])
+  }, [branchSlug, portalKey, macHint])
 
   return state
 }

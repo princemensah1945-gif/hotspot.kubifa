@@ -1,20 +1,63 @@
-/** Remember the branch the customer came from so /status can link back. */
+/** Remember the branch portal the customer came from so /status can link back. */
 
-const LAST_BRANCH_KEY = 'kubifa:last-branch-id'
+const LAST_BRANCH_KEY = 'kubifa:last-branch-portal'
+const LEGACY_BRANCH_KEY = 'kubifa:last-branch-id'
 
-export function rememberPortalBranch(branchId: number): void {
-  if (!Number.isInteger(branchId) || branchId <= 0) return
+export interface PortalBranchIdentity {
+  branchId?: number
+  branchSlug: string
+  portalKey: string
+}
+
+export function portalPath(identity: PortalBranchIdentity): string {
+  return `/${identity.branchSlug}/${identity.portalKey}`
+}
+
+export function rememberPortalBranch(
+  identity: PortalBranchIdentity | string,
+  portalKey?: string,
+): void {
+  const value: PortalBranchIdentity =
+    typeof identity === 'string'
+      ? { branchSlug: identity, portalKey: portalKey ?? '' }
+      : identity
+  if (!value.branchSlug || !value.portalKey) return
   try {
-    window.sessionStorage.setItem(LAST_BRANCH_KEY, String(branchId))
+    window.sessionStorage.setItem(LAST_BRANCH_KEY, JSON.stringify(value))
   } catch {
     // Storage may be blocked in private browsing; the URL hint still works.
   }
 }
 
-export function readLastPortalBranch(): number | null {
+export function readLastPortalBranch(): PortalBranchIdentity | null {
   try {
     const raw = window.sessionStorage.getItem(LAST_BRANCH_KEY)
-    const parsed = Number(raw)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PortalBranchIdentity>
+    if (
+      typeof parsed.branchSlug !== 'string' ||
+      typeof parsed.portalKey !== 'string' ||
+      !parsed.branchSlug ||
+      !parsed.portalKey
+    ) {
+      return null
+    }
+    return {
+      branchId:
+        typeof parsed.branchId === 'number' && parsed.branchId > 0
+          ? parsed.branchId
+          : undefined,
+      branchSlug: parsed.branchSlug,
+      portalKey: parsed.portalKey,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function readLegacyPortalBranchId(): number | null {
+  try {
+    const parsed = Number(window.sessionStorage.getItem(LEGACY_BRANCH_KEY))
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null
   } catch {
     return null

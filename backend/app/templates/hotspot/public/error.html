@@ -7,7 +7,7 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
   />
-  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}" />
+  <meta http-equiv="refresh" content="0; url={{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}}" />
   <title>{{BRAND_NAME}} - Connection error</title>
   <style>
     html, body {
@@ -26,7 +26,7 @@
       padding: 20px;
       box-sizing: border-box;
       background-color: #000;
-      background-image: url('/tower_b.jpg');
+      background-image: url('{{BACKGROUND_IMAGE}}');
       background-size: cover;
       background-position: center;
       color: #fff;
@@ -49,7 +49,7 @@
     <h1>Could not connect</h1>
     <p>Check that your voucher is still valid, then try again from the portal.</p>
     <p>
-      <a href="{{PORTAL_BASE_URL}}/b/{{BRANCH_ID}}">Return to the portal</a>
+      <a href="{{PORTAL_BASE_URL}}/{{BRANCH_SLUG}}/{{PORTAL_KEY}}">Return to the portal</a>
     </p>
   </main>
 </body>

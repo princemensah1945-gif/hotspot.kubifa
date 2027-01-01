@@ -11,21 +11,26 @@ import {
 } from '@/sessions/service/publicSessionService'
 
 /**
- * Session page (`/b/:branchId/session?mac=...`) - where the hotspot customer
- * lands after logging in.
+ * Session page (`/:branchSlug/:portalKey/session?mac=...`) - where the hotspot
+ * customer lands after logging in.
  *
  * The router cannot render this design, so the NAS redirects here and the page
  * reads the allowance/usage from the API (voucher snapshot + RADIUS accounting).
  * Log out removes the live session from the router, then returns to the portal.
  */
 export function SessionPage() {
-  const { branchId: rawBranchId } = useParams<{ branchId: string }>()
+  const { branchSlug = '', portalKey = '' } = useParams<{
+    branchSlug: string
+    portalKey: string
+  }>()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
 
-  const branchId = Number(rawBranchId)
   const macHint = searchParams.get('mac') ?? null
-  const portalPath = Number.isInteger(branchId) ? `/b/${branchId}` : '/'
+  const portalPath =
+    branchSlug && portalKey
+      ? `/${branchSlug.toLowerCase()}/${portalKey.toLowerCase()}`
+      : '/'
 
   const { session, isLoading, error, refresh } = usePublicSession(macHint, {
     pollIntervalMs: 15_000,

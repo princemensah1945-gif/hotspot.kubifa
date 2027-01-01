@@ -10,7 +10,9 @@ const STORAGE_KEY = 'hotspot.kubifa:payment-return'
 const MAX_AGE_MS = 30 * 60 * 1000
 
 export interface PendingPaymentReturn {
-  branchId: number
+  branchId?: number
+  branchSlug: string
+  portalKey: string
   mac: string
   reference: string
   paymentToken: string
@@ -33,7 +35,7 @@ export function savePendingPayment(
 }
 
 export function readPendingPayment(
-  branchId?: number | null,
+  branch?: { branchId?: number; branchSlug?: string; portalKey?: string } | null,
 ): PendingPaymentReturn | null {
   if (typeof window === 'undefined') return null
   try {
@@ -41,11 +43,13 @@ export function readPendingPayment(
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<PendingPaymentReturn>
     if (
-      typeof parsed.branchId !== 'number' ||
       typeof parsed.mac !== 'string' ||
       typeof parsed.reference !== 'string' ||
       typeof parsed.paymentToken !== 'string' ||
-      typeof parsed.createdAt !== 'number'
+      typeof parsed.createdAt !== 'number' ||
+      (typeof parsed.branchId !== 'number' &&
+        (typeof parsed.branchSlug !== 'string' ||
+          typeof parsed.portalKey !== 'string'))
     ) {
       return null
     }
@@ -53,10 +57,33 @@ export function readPendingPayment(
       window.sessionStorage.removeItem(STORAGE_KEY)
       return null
     }
-    if (branchId !== undefined && branchId !== null && parsed.branchId !== branchId) {
+    if (
+      branch?.branchSlug &&
+      parsed.branchSlug &&
+      parsed.branchSlug !== branch.branchSlug
+    ) {
       return null
     }
-    return parsed as PendingPaymentReturn
+    if (
+      branch?.portalKey &&
+      parsed.portalKey &&
+      parsed.portalKey !== branch.portalKey
+    ) {
+      return null
+    }
+    if (
+      branch?.branchId !== undefined &&
+      branch.branchId !== null &&
+      parsed.branchId !== undefined &&
+      parsed.branchId !== branch.branchId
+    ) {
+      return null
+    }
+    return {
+      ...(parsed as PendingPaymentReturn),
+      branchSlug: parsed.branchSlug ?? '',
+      portalKey: parsed.portalKey ?? '',
+    }
   } catch {
     return null
   }

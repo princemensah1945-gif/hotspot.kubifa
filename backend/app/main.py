@@ -20,7 +20,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
@@ -31,6 +31,14 @@ from app.branches.presentation.http.branch_router import router as branch_router
 from app.branches.presentation.http.public_branch_router import (
     router as public_branch_router,
 )
+from app.branches.domain.services.portal_identity import branch_portal_path
+from app.branches.infrastructure.persistence.sqlalchemy.backfill import (
+    ensure_branch_portal_identities,
+)
+from app.branches.infrastructure.persistence.sqlalchemy.branch_repo import (
+    SqlAlchemyBranchRepository,
+)
+from app.shared.persistence.base import session_scope
 from app.core.checks import run_all_checks
 from app.core.config import get_settings
 from app.core.db import dispose_engine
@@ -67,6 +75,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Seed the configured admin plus the default templates/RADIUS config."""
     ensure_admin_seeded()
+    ensure_branch_portal_identities()
     ensure_templates_seeded()
     ensure_radius_seeded()
     yield
@@ -172,6 +181,30 @@ async def handle_validation_error(
         status_code=422,
         content={"detail": _redacted_validation_errors(list(exc.errors()))},
     )
+
+
+@app.get("/b/{branch_id}", include_in_schema=False)
+@app.get("/b/{branch_id}/{rest:path}", include_in_schema=False)
+def legacy_branch_portal_redirect(
+    branch_id: int, request: Request, rest: str = ""
+):
+    """Temporary redirect from sequential `/b/<id>` URLs to the public portal."""
+    if not get_settings().portal_legacy_branch_redirect:
+        return JSONResponse(status_code=404, content={"detail": "Not found."})
+    try:
+        with session_scope() as session:
+            branch = SqlAlchemyBranchRepository(session).get(branch_id)
+    except Exception:  # noqa: BLE001 - lookup failure behaves like 404
+        branch = None
+    if branch is None or not branch.is_active:
+        return JSONResponse(status_code=404, content={"detail": "Not found."})
+    target = branch_portal_path(branch.branch_slug, branch.portal_key)
+    if rest:
+        target = f"{target}/{rest.lstrip('/')}"
+    query = str(request.url.query or "")
+    if query:
+        target = f"{target}?{query}"
+    return RedirectResponse(url=target, status_code=307)
 
 
 @app.get("/health", tags=["ops"], summary="Liveness + dependency health")

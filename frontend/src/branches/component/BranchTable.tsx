@@ -1,4 +1,4 @@
-import { Building2, Eye, Pencil, Plus, Power, Trash2 } from 'lucide-react'
+import { Building2, Copy, Eye, Pencil, Plus, Power, RefreshCw, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import type { Branch, BranchDeviceStatus } from '@/branches/service/branchService'
@@ -24,6 +24,8 @@ export interface BranchTableProps {
   onToggle: (branch: Branch) => void
   onAdd: () => void
   onView?: (branch: Branch) => void
+  onCopyPortal?: (branch: Branch) => void
+  onRegeneratePortal?: (branch: Branch) => void
   onDelete?: (branch: Branch) => void
   title?: ReactNode
   actions?: ReactNode
@@ -47,6 +49,8 @@ export function BranchTable({
   onToggle,
   onAdd,
   onView,
+  onCopyPortal,
+  onRegeneratePortal,
   onDelete,
   title,
   actions,
@@ -64,6 +68,11 @@ export function BranchTable({
           <p className={styles.table.cellMuted}>
             {branch.timezone}
           </p>
+          {branch.branch_slug && branch.portal_key ? (
+            <p className={`${styles.table.cellMuted} font-mono text-[11px]`}>
+              /{branch.branch_slug}/{branch.portal_key.slice(0, 8)}…
+            </p>
+          ) : null}
         </>
       ),
     },
@@ -213,6 +222,25 @@ export function BranchTable({
                 label={`View ${branch.name}`}
                 title="View branch"
                 onClick={() => onView(branch)}
+              />
+            ) : null}
+            {onCopyPortal && branch.portal_url ? (
+              <ActionIconButton
+                icon={Copy}
+                tone="view"
+                label={`Copy portal URL for ${branch.name}`}
+                title="Copy public portal URL"
+                onClick={() => onCopyPortal(branch)}
+              />
+            ) : null}
+            {onRegeneratePortal ? (
+              <ActionIconButton
+                icon={RefreshCw}
+                tone="edit"
+                label={`Regenerate portal key for ${branch.name}`}
+                title="Regenerate portal key"
+                disabled={isBusy}
+                onClick={() => onRegeneratePortal(branch)}
               />
             ) : null}
             <ActionIconButton

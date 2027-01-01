@@ -20,6 +20,11 @@ from app.branches.domain.exceptions import (
     BranchInUse,
     BranchNotFound,
 )
+from app.branches.domain.services.portal_identity import (
+    generate_portal_key,
+    normalise_branch_slug,
+    slugify_branch_name,
+)
 from app.branches.infrastructure.persistence.sqlalchemy.models import BranchModel
 from app.core.config import get_settings
 from app.dashboard.domain.value_objects.dashboard_metrics import local_day_window
@@ -43,9 +48,14 @@ class SqlAlchemyBranchRepository:
 
     # ----------------------------------------------------------- mutations --
     def add(self, branch: Branch) -> Branch:
+        slug = branch.branch_slug or slugify_branch_name(branch.name)
+        slug = self._unique_slug(slug)
+        portal_key = branch.portal_key or generate_portal_key()
         model = BranchModel(
             name=branch.name,
             location=branch.location,
+            branch_slug=slug,
+            portal_key=portal_key,
             timezone=branch.timezone,
             subnet=branch.subnet,
             device_ip=branch.device_ip,
@@ -76,6 +86,10 @@ class SqlAlchemyBranchRepository:
 
         model.name = branch.name
         model.location = branch.location
+        if branch.branch_slug:
+            model.branch_slug = branch.branch_slug
+        if branch.portal_key:
+            model.portal_key = branch.portal_key
         model.timezone = branch.timezone
         model.subnet = branch.subnet
         model.device_ip = branch.device_ip
@@ -110,6 +124,31 @@ class SqlAlchemyBranchRepository:
         model = self._session.get(BranchModel, branch_id)
         if model is None:
             return None
+        return self._with_device(model)
+
+    def get_by_portal(
+        self, *, branch_slug: str, portal_key: str
+    ) -> Branch | None:
+        slug = normalise_branch_slug(branch_slug)
+        key = str(portal_key or "").strip().lower()
+        if not slug or len(key) != 32 or not key.isalnum():
+            return None
+        model = self._session.execute(
+            select(BranchModel).where(
+                BranchModel.branch_slug == slug,
+                BranchModel.portal_key == key,
+            )
+        ).scalar_one_or_none()
+        if model is None:
+            return None
+        return self._with_device(model)
+
+    def regenerate_portal_key(self, branch_id: int) -> Branch:
+        model = self._session.get(BranchModel, branch_id)
+        if model is None:
+            raise BranchNotFound()
+        model.portal_key = generate_portal_key()
+        self._session.flush()
         return self._with_device(model)
 
     def list(
@@ -159,6 +198,18 @@ class SqlAlchemyBranchRepository:
         return total, active
 
     # ------------------------------------------------------------ helpers ---
+    def _unique_slug(self, slug: str) -> str:
+        base = slugify_branch_name(slug)
+        candidate = base
+        suffix = 2
+        while self._session.execute(
+            select(BranchModel.id).where(BranchModel.branch_slug == candidate).limit(1)
+        ).scalar_one_or_none() is not None:
+            tail = f"-{suffix}"
+            candidate = f"{base[: 64 - len(tail)]}{tail}"
+            suffix += 1
+        return candidate
+
     def _with_device(self, model: BranchModel) -> Branch:
         return _to_entity(
             model,
@@ -264,6 +315,8 @@ def _to_entity(
         id=model.id,
         name=model.name,
         location=model.location,
+        branch_slug=model.branch_slug or slugify_branch_name(model.name),
+        portal_key=model.portal_key or generate_portal_key(),
         subnet=model.subnet,
         hotspot_subnets=hotspot_subnets,
         timezone=model.timezone,

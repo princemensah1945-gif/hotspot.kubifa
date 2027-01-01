@@ -13,6 +13,7 @@ import { FinancePage } from '@/finance/pages/FinancePage'
 import { MainLayout } from '@/core/layout/main_layout/MainLayout'
 import { BranchPortalPage } from '@/plans/pages/BranchPortalPage'
 import { HomePage } from '@/plans/pages/HomePage'
+import { LegacyPortalRedirect } from '@/plans/pages/LegacyPortalRedirect'
 import { PlansPage } from '@/plans/pages/PlansPage'
 import { RadiusPage } from '@/radius/pages/RadiusPage'
 import { SchedulesLogsPage } from '@/schedules/pages/SchedulesLogsPage'
@@ -28,16 +29,21 @@ export function App() {
     <Routes>
       <Route element={<MainLayout />}>
         <Route path="/" element={<HomePage />} />
-        {/* Branch portal: only that branch's plans, no admin Login. */}
-        <Route path="/b/:branchId" element={<BranchPortalPage />} />
+        {/* Public branch portal: slug + 32-char portal key, no admin Login. */}
+        <Route path="/:branchSlug/:portalKey" element={<BranchPortalPage />} />
         {/* ExpressPay return: signed payment context in the path because
             ExpressPay appends its own ?order-id=&token= query string. */}
         <Route
-          path="/b/:branchId/pay/:paymentRef/:paymentToken"
+          path="/:branchSlug/:portalKey/pay/:paymentRef/:paymentToken"
           element={<BranchPortalPage />}
         />
         {/* Where the router drops the customer after a successful login. */}
-        <Route path="/b/:branchId/session" element={<SessionPage />} />
+        <Route
+          path="/:branchSlug/:portalKey/session"
+          element={<SessionPage />}
+        />
+        {/* Temporary backward-compatible redirect from sequential /b/<id>. */}
+        <Route path="/b/:branchId/*" element={<LegacyPortalRedirect />} />
       </Route>
 
       {/* External HTTPS status page: no admin header/footer/card. */}

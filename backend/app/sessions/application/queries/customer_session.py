@@ -112,6 +112,8 @@ class CustomerSessionDTO:
     data_used_gb: float = 0.0
     data_remaining_gb: float | None = None
     plan_name: str | None = None
+    branch_slug: str | None = None
+    portal_key: str | None = None
 
 
 class GetCustomerSessionHandler:
@@ -264,6 +266,8 @@ class GetCustomerSessionHandler:
             branch_id=row.get("branch_id"),
             branch_name=row.get("branch_name"),
             branch_location=row.get("branch_location"),
+            branch_slug=row.get("branch_slug"),
+            portal_key=row.get("portal_key"),
             voucher_code=None if hidden else _mask_code(row.get("code")),
             billing=_billing_label(row["billing_cycle"], row["duration"]),
             max_devices=row.get("max_devices"),

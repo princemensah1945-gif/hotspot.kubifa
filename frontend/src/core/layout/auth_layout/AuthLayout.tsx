@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 
+import { TOWER_BACKGROUND_URL } from '@/core/background'
 import { styles } from '@/core/global_theme/styles'
 
 interface AuthLayoutProps {
@@ -14,7 +15,7 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
   return (
     <main
       className="relative grid min-h-screen place-items-center bg-black bg-cover bg-center bg-no-repeat px-4 py-10"
-      style={{ backgroundImage: "url('/tower_b.jpg')" }}
+      style={{ backgroundImage: `url("${TOWER_BACKGROUND_URL}")` }}
     >
       {/* Black overlay keeps the card readable over the tower photo. */}
       <div

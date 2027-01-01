@@ -22,6 +22,16 @@ class BranchRepository(Protocol):
 
     def get(self, branch_id: int) -> Branch | None: ...
 
+    def get_by_portal(
+        self, *, branch_slug: str, portal_key: str
+    ) -> Branch | None:
+        """Resolve a branch by its exact public slug + 32-char portal key."""
+        ...
+
+    def regenerate_portal_key(self, branch_id: int) -> Branch:
+        """Replace the branch's portal key with a fresh 32-char token."""
+        ...
+
     def list(
         self, *, active_only: bool, search: str | None, offset: int, limit: int
     ) -> tuple[list[Branch], int]:

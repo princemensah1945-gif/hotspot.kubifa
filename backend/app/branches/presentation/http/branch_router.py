@@ -35,6 +35,7 @@ from app.branches.application.commands.update_branch import (
     UpdateBranchHandler,
 )
 from app.branches.application.dto import BranchDTO, BranchPage
+from app.branches.domain.services.portal_identity import branch_portal_path
 from app.branches.application.queries.get_branch import GetBranchHandler
 from app.branches.application.queries.list_branches import (
     ListBranchesHandler,
@@ -218,6 +219,11 @@ class BranchResponse(BaseModel):
     is_active: bool
     created_at: datetime | None
     updated_at: datetime | None
+    # Public portal URL identity.
+    branch_slug: str = ""
+    portal_key: str = ""
+    portal_token: str = ""
+    portal_url: str = ""
     # Devices currently connected on this branch's router, so the registry's
     # Capacity bar reads the same number as the dashboard card.
     active_sessions: int = 0
@@ -245,6 +251,15 @@ class BranchListResponse(BaseModel):
 
 
 # --------------------------------------------------------------- routes ---
+def _portal_url(dto: BranchDTO) -> str:
+    base = get_settings().portal_base_url.rstrip("/")
+    return f"{base}{branch_portal_path(dto.branch_slug, dto.portal_key)}"
+
+
+def _with_portal_url(dto: BranchDTO) -> BranchDTO:
+    return replace(dto, portal_url=_portal_url(dto))
+
+
 @router.post(
     "",
     response_model=BranchResponse,
@@ -260,7 +275,7 @@ def create_branch(
     dto = handler.handle(CreateBranchCommand(**payload.model_dump()))
     # Push the PCQ queue types + aggregate queue as soon as the branch exists.
     sync_queue(dto.id)
-    return BranchResponse.model_validate(dto)
+    return BranchResponse.model_validate(_with_portal_url(dto))
 
 
 @router.get(
@@ -285,7 +300,9 @@ def list_branches(
     return BranchListResponse.model_validate(
         BranchPage(
             items=[
-                replace(item, active_sessions=connected(item.id))
+                _with_portal_url(
+                    replace(item, active_sessions=connected(item.id))
+                )
                 for item in result.items
             ],
             total=result.total,
@@ -309,7 +326,7 @@ def get_branch(
 ) -> BranchResponse:
     dto = handler.handle(branch_id)
     return BranchResponse.model_validate(
-        replace(dto, active_sessions=connected(branch_id))
+        _with_portal_url(replace(dto, active_sessions=connected(branch_id)))
     )
 
 
@@ -333,7 +350,35 @@ def update_branch(
     # Apply the new backhaul/subnet to the router now instead of waiting for
     # the next periodic device-health task.
     sync_queue(branch_id)
-    return BranchResponse.model_validate(dto)
+    return BranchResponse.model_validate(_with_portal_url(dto))
+
+
+@router.post(
+    "/{branch_id}/portal-key/regenerate",
+    response_model=BranchResponse,
+    dependencies=[Depends(get_current_admin)],
+    summary="Regenerate a branch's 32-character public portal key",
+)
+@router.post(
+    "/{branch_id}/portal/regenerate",
+    response_model=BranchResponse,
+    dependencies=[Depends(get_current_admin)],
+    include_in_schema=False,
+)
+@router.post(
+    "/{branch_id}/regenerate-portal-key",
+    response_model=BranchResponse,
+    dependencies=[Depends(get_current_admin)],
+    include_in_schema=False,
+)
+def regenerate_portal_key(
+    branch_id: int,
+    repository: BranchRepository = Depends(get_branch_repository),
+) -> BranchResponse:
+    branch = repository.regenerate_portal_key(branch_id)
+    return BranchResponse.model_validate(
+        _with_portal_url(BranchDTO.from_entity(branch))
+    )
 
 
 @router.delete(

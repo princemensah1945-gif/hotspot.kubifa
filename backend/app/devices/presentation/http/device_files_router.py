@@ -23,6 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.admin.controller import get_current_admin
+from app.branches.domain.repositories.branch_repository import BranchRepository
+from app.branches.presentation.http.branch_router import get_branch_repository
 from app.core.config import get_settings
 from app.devices.application.commands.upload_template import (
     UploadTemplateCommand,
@@ -74,11 +76,13 @@ def get_file_transfer_factory() -> FileTransferFactoryImpl:
 def get_template_service(
     template_repository: TemplateRepository = Depends(get_template_repository),
     transfer_factory: FileTransferFactoryImpl = Depends(get_file_transfer_factory),
+    branches: BranchRepository = Depends(get_branch_repository),
 ) -> TemplateService:
     return TemplateService(
         repository=template_repository,
         transfer_factory=transfer_factory,
         portal_base_url=portal_base_url(),
+        branch_repository=branches,
     )
 
 
@@ -158,12 +162,14 @@ def get_compare_files_handler(
         get_local_template_provider
     ),
     transfer_factory: FileTransferFactoryImpl = Depends(get_file_transfer_factory),
+    branches: BranchRepository = Depends(get_branch_repository),
 ) -> CompareHotspotFilesHandler:
     return CompareHotspotFilesHandler(
         device_repository=device_repository,
         local_provider=local_provider,
         transfer_factory=transfer_factory,
         portal_base_url=portal_base_url(),
+        branch_repository=branches,
     )
 
 

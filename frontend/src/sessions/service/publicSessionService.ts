@@ -21,6 +21,8 @@ export interface CustomerSession {
   branch_id: number | null
   branch_name: string | null
   branch_location: string | null
+  branch_slug?: string | null
+  portal_key?: string | null
   voucher_code: string | null
   plan_name: string | null
   /** "2 hours" / "3 days" - the plan snapshot stored on the voucher. */

@@ -28,6 +28,7 @@ from app.devices.domain.exceptions import (
 from app.devices.domain.repositories.device_repository import DeviceRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.branches.domain.repositories.branch_repository import BranchRepository
     from app.devices.infrastructure.network.file_transfer import (
         FileTransferFactory,
         FileTransferPort,
@@ -88,11 +89,14 @@ class CompareHotspotFilesHandler:
         local_provider: Callable[[], list[LocalTemplateSnapshot]],
         transfer_factory: "FileTransferFactory",
         portal_base_url: str,
+        branch_repository: "BranchRepository | None" = None,
+        branches: "BranchRepository | None" = None,
     ) -> None:
         self._devices = device_repository
         self._local_provider = local_provider
         self._transfer_factory = transfer_factory
         self._portal_base_url = portal_base_url
+        self._branches = branch_repository or branches
 
     # ----------------------------------------------------------------- list --
     def handle(self, query: CompareHotspotFilesQuery) -> list[TemplateComparisonDTO]:
@@ -110,6 +114,11 @@ class CompareHotspotFilesHandler:
             open_error = _message(exc)
             transfer = None
 
+        branch = (
+            self._branches.get(int(device.branch_id))
+            if self._branches is not None and device.branch_id is not None
+            else None
+        )
         try:
             return [
                 _compare_one(
@@ -118,6 +127,8 @@ class CompareHotspotFilesHandler:
                     open_error,
                     self._portal_base_url,
                     device.branch_id,
+                    branch_slug=branch.branch_slug if branch is not None else None,
+                    portal_key=branch.portal_key if branch is not None else None,
                 )
                 for item in local
             ]
@@ -152,6 +163,11 @@ class CompareHotspotFilesHandler:
             open_error = _message(exc)
             transfer = None
 
+        branch = (
+            self._branches.get(int(device.branch_id))
+            if self._branches is not None and device.branch_id is not None
+            else None
+        )
         try:
             return _compare_one(
                 item,
@@ -159,6 +175,8 @@ class CompareHotspotFilesHandler:
                 open_error,
                 self._portal_base_url,
                 device.branch_id,
+                branch_slug=branch.branch_slug if branch is not None else None,
+                portal_key=branch.portal_key if branch is not None else None,
             )
         finally:
             _close_quietly(transfer)
@@ -170,8 +188,17 @@ def _compare_one(
     open_error: str | None,
     portal_base_url: str,
     branch_id: int | None = None,
+    *,
+    branch_slug: str | None = None,
+    portal_key: str | None = None,
 ) -> TemplateComparisonDTO:
-    rendered = render_local(item.content, portal_base_url, branch_id)
+    rendered = render_local(
+        item.content,
+        portal_base_url,
+        branch_id,
+        branch_slug=branch_slug,
+        portal_key=portal_key,
+    )
     local_hash = _sha256(rendered)
     local_md5 = _md5(rendered)
 
@@ -227,18 +254,28 @@ def _compare_one(
 
 
 def render_local(
-    content: str, portal_base_url: str, branch_id: int | None = None
+    content: str,
+    portal_base_url: str,
+    branch_id: int | None = None,
+    *,
+    branch_slug: str | None = None,
+    portal_key: str | None = None,
 ) -> str:
     """Substitute every portal placeholder exactly as an upload would.
 
-    Mirrors `Template.render`: `{{BRANCH_ID}}` becomes the device's branch so
-    the local hash equals the bytes pushed to that router. Without a branch the
-    `/b/<id>` segment is dropped, matching the catalogue preview.
+    Mirrors `Template.render`: the portal identity becomes the device's branch
+    so the local hash equals the bytes pushed to that router. Without a branch
+    the branch path segment is dropped, matching the catalogue preview.
     """
     from app.shared.template_security import render_template_content
 
     return render_template_content(
-        content, portal_base_url, branch_id, allow_local_http=True
+        content,
+        portal_base_url,
+        branch_id,
+        branch_slug=branch_slug,
+        portal_key=portal_key,
+        allow_local_http=True,
     )
 
 

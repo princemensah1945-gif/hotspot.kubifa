@@ -346,12 +346,16 @@ def issue_portal_context_token(
     mac: str,
     client_ip: str | None,
     ttl_seconds: int = 600,
+    branch_slug: str | None = None,
+    portal_key: str | None = None,
 ) -> str:
     """Short-lived signed context binding branch + MAC + issuing client IP."""
     payload: dict[str, Any] = {
         "v": 1,
         "kind": "portal_context",
         "branch_id": int(branch_id),
+        "branch_slug": str(branch_slug or ""),
+        "portal_key": str(portal_key or ""),
         "mac": str(mac).upper(),
         "ip": client_ip,
         "exp": int(time.time()) + int(ttl_seconds),

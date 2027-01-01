@@ -12,6 +12,10 @@ from ipaddress import ip_address, ip_network
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.branches.domain.exceptions import InvalidBranch
+from app.branches.domain.services.portal_identity import (
+    generate_portal_key,
+    slugify_branch_name,
+)
 
 _MAX_NAME_LENGTH = 128
 # Mirrors the device status vocabulary: the branch registry shows the status of
@@ -45,6 +49,9 @@ class Branch:
     pcq_total_limit_kib: int = 15_000
     device_status: str = "UNKNOWN"
     is_active: bool = True
+    # Public portal path identity: /<branch_slug>/<portal_key>.
+    branch_slug: str = ""
+    portal_key: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
     # Projection of the branch's FREE_TRIAL plan; not persisted on `branches`.
@@ -58,6 +65,16 @@ class Branch:
         self.subnet = raw_subnet or None
         self.location = (self.location or "").strip()
         self.timezone = (self.timezone or "UTC").strip()
+        self.branch_slug = (
+            slugify_branch_name(self.branch_slug)
+            if (self.branch_slug or "").strip()
+            else None
+        )
+        if not self.branch_slug:
+            self.branch_slug = slugify_branch_name(self.name)
+        self.portal_key = (self.portal_key or "").strip().lower()
+        if not self.portal_key:
+            self.portal_key = generate_portal_key()
         self.hotspot_subnets = [
             str(item).strip()
             for item in (self.hotspot_subnets or [])
@@ -101,6 +118,10 @@ class Branch:
             raise InvalidBranch(
                 "Device status must be ACTIVE, INACTIVE, UNREACHABLE or UNKNOWN."
             )
+        if len(self.branch_slug) > 64:
+            raise InvalidBranch("Branch portal slug must be at most 64 characters.")
+        if len(self.portal_key) != 32 or not self.portal_key.isalnum():
+            raise InvalidBranch("Portal key must be 32 alphanumeric characters.")
 
         try:
             ZoneInfo(self.timezone)
@@ -135,3 +156,8 @@ class Branch:
 
     def activate(self) -> None:
         self.is_active = True
+
+    @property
+    def portal_token(self) -> str:
+        """Backward-compatible alias for the 32-character portal key."""
+        return self.portal_key

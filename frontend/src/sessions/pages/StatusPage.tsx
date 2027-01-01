@@ -2,6 +2,7 @@ import { LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 
+import { TOWER_BACKGROUND_URL } from '@/core/background'
 import { readLastPortalBranch } from '@/plans/service/portalBranch'
 import { usePublicSession } from '@/sessions/hook/usePublicSession'
 import {
@@ -72,11 +73,7 @@ export function StatusPage() {
   const [searchParams] = useSearchParams()
   const macHint = searchParams.get('mac') ?? null
   const urlStatusToken = searchParams.get('token') ?? searchParams.get('t')
-  const branchParam = Number(searchParams.get('branch_id'))
-  const branchIdHint =
-    Number.isInteger(branchParam) && branchParam > 0
-      ? branchParam
-      : readLastPortalBranch()
+  const rememberedBranch = readLastPortalBranch()
   const [exchangeReady, setExchangeReady] = useState(!urlStatusToken)
   const [exchangeError, setExchangeError] = useState<string | null>(null)
   const [voucherCode, setVoucherCode] = useState('')
@@ -117,11 +114,12 @@ export function StatusPage() {
     }
   }, [urlStatusToken])
 
-  const portalPath = session?.branch_id
-    ? `/b/${session.branch_id}`
-    : branchIdHint
-      ? `/b/${branchIdHint}`
-      : '/'
+  const portalPath =
+    session?.branch_slug && session?.portal_key
+      ? `/${session.branch_slug}/${session.portal_key}`
+      : rememberedBranch
+        ? `/${rememberedBranch.branchSlug}/${rememberedBranch.portalKey}`
+        : '/'
   const error = exchangeError ?? sessionError
   const effectiveErrorStatus = exchangeError ? 401 : errorStatus
   const authError = effectiveErrorStatus === 401 || effectiveErrorStatus === 403
@@ -223,7 +221,7 @@ export function StatusPage() {
     <div
       className="relative min-h-screen w-full overflow-hidden bg-black text-white"
       style={{
-        backgroundImage: "url('/tower_b.jpg')",
+        backgroundImage: `url("${TOWER_BACKGROUND_URL}")`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       }}

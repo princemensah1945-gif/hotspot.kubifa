@@ -27,6 +27,12 @@ export interface Branch {
   pcq_total_limit_kib: number
   device_status: BranchDeviceStatus
   is_active: boolean
+  /** Public portal path identity: /<branch_slug>/<portal_key>. */
+  branch_slug: string
+  portal_key: string
+  /** Alias of portal_key used by some API consumers. */
+  portal_token?: string
+  portal_url: string
   created_at: string | null
   updated_at: string | null
   /** Devices currently connected on the branch router (same count as the
@@ -101,6 +107,12 @@ export const branchService = {
 
   remove(id: number): Promise<null> {
     return apiFetch<null>(`/branches/${id}`, { method: 'DELETE' })
+  },
+
+  regeneratePortalKey(id: number): Promise<Branch> {
+    return apiFetch<Branch>(`/branches/${id}/portal-key/regenerate`, {
+      method: 'POST',
+    })
   },
 }
 

@@ -24,8 +24,11 @@ class BranchDTO:
     pcq_total_limit_kib: int
     device_status: str
     is_active: bool
-    created_at: datetime | None
-    updated_at: datetime | None
+    branch_slug: str = ""
+    portal_key: str = ""
+    portal_url: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
     # Live device count for this branch, supplied by the presentation layer
     # from the sessions snapshot. 0 for write responses, which never touch a
     # router.
@@ -53,12 +56,19 @@ class BranchDTO:
             pcq_total_limit_kib=branch.pcq_total_limit_kib,
             device_status=branch.device_status,
             is_active=branch.is_active,
+            branch_slug=branch.branch_slug,
+            portal_key=branch.portal_key,
             created_at=branch.created_at,
             updated_at=branch.updated_at,
             free_trial_status=branch.free_trial_status,
             free_trial_claims=branch.free_trial_claims,
             free_trial_daily_cap=branch.free_trial_daily_cap,
         )
+
+    @property
+    def portal_token(self) -> str:
+        """Alias used by clients that call the public key a portal token."""
+        return self.portal_key
 
 
 @dataclass(frozen=True, slots=True)

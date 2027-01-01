@@ -52,6 +52,8 @@ from app.templates.application.queries.list_templates import (
     GetTemplateQuery,
     ListTemplatesHandler,
 )
+from app.branches.domain.repositories.branch_repository import BranchRepository
+from app.branches.presentation.http.branch_router import get_branch_repository
 from app.templates.domain.exceptions import TemplateForbidden
 from app.templates.domain.repositories.template_repository import TemplateRepository
 from app.templates.infrastructure.persistence.sqlalchemy.template_repo import (
@@ -147,6 +149,7 @@ def get_delete_handler(
 def get_apply_handler(
     repository: TemplateRepository = Depends(get_template_repository),
     devices: DeviceRepository = Depends(get_device_repository),
+    branches: BranchRepository = Depends(get_branch_repository),
     transfer_factory: FileTransferFactoryImpl = Depends(get_transfer_factory),
 ) -> ApplyTemplateToDeviceHandler:
     return ApplyTemplateToDeviceHandler(
@@ -154,6 +157,7 @@ def get_apply_handler(
         device_repository=devices,
         transfer_factory=transfer_factory,
         portal_base_url=portal_base_url(),
+        branch_repository=branches,
     )
 
 

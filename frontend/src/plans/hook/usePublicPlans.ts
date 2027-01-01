@@ -19,15 +19,18 @@ export interface UsePublicPlansResult {
   refresh: () => void
 }
 
-export function usePublicPlans(branchId: number | null): UsePublicPlansResult {
+export function usePublicPlans(
+  branchSlug: string | null,
+  portalKey: string | null,
+): UsePublicPlansResult {
   const [plans, setPlans] = useState<PublicPlan[]>([])
-  const [isLoading, setIsLoading] = useState(branchId !== null)
+  const [isLoading, setIsLoading] = useState(Boolean(branchSlug && portalKey))
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     // The root (owner) portal has no branch: nothing to fetch, no error state.
-    if (branchId === null) {
+    if (!branchSlug || !portalKey) {
       setPlans([])
       setIsLoading(false)
       setError(null)
@@ -41,7 +44,7 @@ export function usePublicPlans(branchId: number | null): UsePublicPlansResult {
     setError(null)
 
     publicPlanService
-      .listForBranch(branchId, controller.signal)
+      .listForPortal(branchSlug, portalKey, controller.signal)
       .then((response) => {
         if (!active) return
         setPlans(response.items)
@@ -59,7 +62,7 @@ export function usePublicPlans(branchId: number | null): UsePublicPlansResult {
       active = false
       controller.abort()
     }
-  }, [branchId, reloadKey])
+  }, [branchSlug, portalKey, reloadKey])
 
   const refresh = useCallback(() => setReloadKey((value) => value + 1), [])
 

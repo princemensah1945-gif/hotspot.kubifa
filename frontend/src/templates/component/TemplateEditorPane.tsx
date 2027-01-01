@@ -2,10 +2,9 @@
  * Monaco-based hotspot template editor.
  *
  * Layout: MikroTik variable sidebar · editor · live preview iframe.
- * The preview substitutes `{{PORTAL_BASE_URL}}` (the env var) and
- * `{{BRANCH_ID}}` (the device's branch) locally so the admin sees the page
- * roughly as the router will serve it; `$(...)` tokens are left for RouterOS
- * to expand at runtime.
+ * The preview substitutes `{{PORTAL_BASE_URL}}`, `{{BRANCH_SLUG}}` and
+ * `{{PORTAL_KEY}}` locally so the admin sees the page roughly as the router
+ * will serve it; `$(...)` tokens are left for RouterOS at runtime.
  */
 
 import Editor, { type OnMount } from '@monaco-editor/react'
@@ -13,10 +12,15 @@ import { Braces, Eye } from 'lucide-react'
 import { useCallback, useMemo, useRef } from 'react'
 import type { editor } from 'monaco-editor'
 
+import { TOWER_BACKGROUND_URL } from '@/core/background'
+
 const PORTAL_PLACEHOLDER = '{{PORTAL_BASE_URL}}'
-const BRANCH_PLACEHOLDER = '{{BRANCH_ID}}'
-/** Sample branch used only by the preview; the real value is per device. */
-const PREVIEW_BRANCH_ID = '1'
+const BRANCH_SLUG_PLACEHOLDER = '{{BRANCH_SLUG}}'
+const PORTAL_KEY_PLACEHOLDER = '{{PORTAL_KEY}}'
+const BACKGROUND_IMAGE_PLACEHOLDER = '{{BACKGROUND_IMAGE}}'
+/** Sample identity used only by the preview; the real value is per device. */
+const PREVIEW_BRANCH_SLUG = 'gomoa'
+const PREVIEW_PORTAL_KEY = 'a8f92c4e1b7d3096f4a2e8c1d5b9037e'
 
 const MIKROTIK_VARIABLES: ReadonlyArray<{ token: string; hint: string }> = [
   { token: '$(mac)', hint: 'Client MAC address' },
@@ -73,15 +77,20 @@ export function TemplateEditorPane({
       value
         .split(PORTAL_PLACEHOLDER)
         .join(portalBaseUrl.replace(/\/+$/, ''))
-        .split(BRANCH_PLACEHOLDER)
-        .join(PREVIEW_BRANCH_ID),
+        .split(BACKGROUND_IMAGE_PLACEHOLDER)
+        .join(TOWER_BACKGROUND_URL)
+        .split(BRANCH_SLUG_PLACEHOLDER)
+        .join(PREVIEW_BRANCH_SLUG)
+        .split(PORTAL_KEY_PLACEHOLDER)
+        .join(PREVIEW_PORTAL_KEY),
     [portalBaseUrl, value],
   )
 
   const placeholderCount = useMemo(() => {
     const portal = value.split(PORTAL_PLACEHOLDER).length - 1
-    const branch = value.split(BRANCH_PLACEHOLDER).length - 1
-    return Math.max(0, portal + branch)
+    const slug = value.split(BRANCH_SLUG_PLACEHOLDER).length - 1
+    const key = value.split(PORTAL_KEY_PLACEHOLDER).length - 1
+    return Math.max(0, portal + slug + key)
   }, [value])
 
   return (
@@ -151,7 +160,7 @@ export function TemplateEditorPane({
               Preview
             </p>
             <p className="m-0 text-[11px] text-[var(--muted)]">
-              preview uses /b/{PREVIEW_BRANCH_ID}
+              preview uses /{PREVIEW_BRANCH_SLUG}/{PREVIEW_PORTAL_KEY.slice(0, 8)}…
             </p>
           </div>
           {/*

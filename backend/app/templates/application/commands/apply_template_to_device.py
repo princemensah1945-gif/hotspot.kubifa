@@ -21,6 +21,7 @@ from app.templates.domain.exceptions import TemplateNotFound
 from app.templates.domain.repositories.template_repository import TemplateRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.branches.domain.repositories.branch_repository import BranchRepository
     from app.devices.domain.entities.device import Device
     from app.devices.infrastructure.network.file_transfer import (
         FileTransferFactory,
@@ -42,11 +43,14 @@ class ApplyTemplateToDeviceHandler:
         device_repository: DeviceRepository,
         transfer_factory: "FileTransferFactory",
         portal_base_url: str,
+        branch_repository: "BranchRepository | None" = None,
+        branches: "BranchRepository | None" = None,
     ) -> None:
         self._templates = template_repository
         self._devices = device_repository
         self._transfer_factory = transfer_factory
         self._portal_base_url = portal_base_url
+        self._branches = branch_repository or branches
 
     def handle(self, command: ApplyTemplateToDeviceCommand) -> TemplateApplyResultDTO:
         template = self._templates.get(command.template_id)
@@ -70,9 +74,20 @@ class ApplyTemplateToDeviceHandler:
                 )
                 continue
 
-            # Rendered PER DEVICE: `{{BRANCH_ID}}` becomes that device's branch,
-            # so one shared template serves every branch correctly.
-            rendered = template.render(self._portal_base_url, device.branch_id)
+            # Rendered PER DEVICE: the device's branch supplies
+            # `/<branch_slug>/<portal_key>`, so one shared template serves
+            # every branch correctly.
+            branch = (
+                self._branches.get(int(device.branch_id))
+                if self._branches is not None and device.branch_id is not None
+                else None
+            )
+            rendered = template.render(
+                self._portal_base_url,
+                device.branch_id,
+                branch_slug=branch.branch_slug if branch is not None else None,
+                portal_key=branch.portal_key if branch is not None else None,
+            )
             results.append(
                 self._apply_one(device_id, device, template.filename, rendered)
             )

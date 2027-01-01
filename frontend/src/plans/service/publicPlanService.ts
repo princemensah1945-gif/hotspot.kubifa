@@ -42,6 +42,8 @@ export interface PublicPlanListResponse {
 export interface PurchaseRequest {
   plan_id: number
   portal_token: string
+  branch_slug?: string
+  portal_key?: string
   phone?: string
 }
 
@@ -60,19 +62,43 @@ export interface PurchaseResponse {
 export interface TrialOtpRequest {
   phone: string
   plan_id: number
-  branch_id: number
+  branch_slug: string
+  portal_key: string
   portal_token: string
+  branch_id?: number
 }
 
 export interface TrialOtpVerifyRequest {
   phone: string
   plan_id: number
-  branch_id: number
+  branch_slug: string
+  portal_key: string
   code: string
+  branch_id?: number
 }
 
 export const publicPlanService = {
-  /** Active plans of ONE branch - the branch portal's entire catalogue. */
+  /** Active plans of ONE public branch portal (resolved by slug + key). */
+  listForPortal(
+    branchSlug: string,
+    portalKey: string,
+    signal?: AbortSignal,
+  ): Promise<PublicPlanListResponse> {
+    const query = new URLSearchParams({
+      branch_slug: branchSlug,
+      portal_key: portalKey,
+      page: '1',
+      page_size: '50',
+    })
+
+    return apiFetch<PublicPlanListResponse>(`/public/plans?${query.toString()}`, {
+      signal,
+      authRetry: false,
+      notifyUnauthorized: false,
+    })
+  },
+
+  /** Legacy numeric lookup retained for old links while rolling out. */
   listForBranch(branchId: number, signal?: AbortSignal): Promise<PublicPlanListResponse> {
     const query = new URLSearchParams({
       branch_id: String(branchId),
